@@ -1,711 +1,257 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ModelDescriptor } from '../../src/core/codex-client-contracts';
-import type { CodexSnapshot } from '../../src/internal';
-import type { HarnessDiagnostic } from '../../src/diagnostics';
 import type { v2 } from '@korus-dev/codex-sdk';
-import {
-  CodexHostLifecycleController,
-  type CodexHostLifecycleDependencies,
-} from '../../src/providers/codex/host-lifecycle-controller';
-import { initialAuthentication } from '../../src/providers/codex/host-authentication';
-import {
-  createThreadRuntime,
-  initialHostSnapshot,
-  runtimeProjection,
-  type ThreadRuntimePatch,
-  type ThreadRuntimeState,
-} from '../../src/providers/codex/host-runtime';
-import { deferred, resumeResponse, thread, turn } from './helpers/host-fixture';
+import { connectHost, deferred, resumeResponse, testGoal, thread, turn } from './helpers/host-fixture';
 
-const models: ModelDescriptor[] = [
-  {
-    id: 'current-id', model: 'current-model', displayName: 'Current',
-    supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Medium' }],
-    defaultReasoningEffort: 'medium', serviceTiers: [], defaultServiceTier: null, isDefault: true,
-  },
-  {
-    id: 'fast-id', model: 'fast-model', displayName: 'Fast',
-    supportedReasoningEfforts: [{ reasoningEffort: 'high', description: 'High' }],
-    defaultReasoningEffort: 'high',
-    serviceTiers: [{ id: 'priority', name: 'Priority', description: 'Fast' }],
-    defaultServiceTier: 'priority',
-  },
-];
+const noSelection = { autoSelectFirstConversation: false };
 
-describe('CodexHostLifecycleController', () => {
-  it('remembers, forgets, and clears per-thread host options', () => {
-    const setup = setupLifecycle();
-    setup.controller.rememberHostOptions('one', { cwd: '/one' });
-    setup.controller.rememberHostOptions('two', { cwd: '/two' });
-    expect(setup.controller.hostOptions('one')).toStrictEqual({ cwd: '/one' });
-
-    setup.controller.forget('one');
-    expect(setup.controller.hostOptions('one')).toBeUndefined();
-    expect(setup.controller.hostOptions('two')).toStrictEqual({ cwd: '/two' });
-    setup.controller.clear();
-    expect(setup.controller.hostOptions('two')).toBeUndefined();
-  });
-
-  it('creates a conversation with the chosen model, inherited defaults, extensions, and events', async () => {
-    const setup = setupLifecycle({ conversationDefaults: { threadSource: 'app' } });
-    Object.assign(setup.state, {
-      models,
-      selectedModelId: 'current-id',
-      selectedReasoningEffort: 'medium',
-      selectedServiceTier: null,
-      approvalPreset: 'ask-for-approval',
-      conversations: [summary('old')],
-      planMode: true,
+describe('Codex conversation lifecycle', () => {
+  it('applies model defaults and keeps the new thread’s extension context for resume', async () => {
+    const { host, transport, events } = await connectHost({
+      'thread/start': () => resumeResponse(thread('new', false)),
+      'thread/settings/update': () => ({}),
+      'permissionProfile/list': () => ({ data: [{ id: ':workspace', description: null, allowed: true }], nextCursor: null }),
+    }, {
+      ...noSelection, loadingStrategy: 'eager', conversationDefaults: { model: 'gpt-mini', reasoningEffort: 'high' },
+      extensions: [{
+        configureConversation: ({ operation, extensionContext }) => ({
+          baseInstructions: operation + '-' + extensionContext, developerInstructions: 'Review', config: { review: true },
+        }),
+        dynamicTools: [{ name: 'lookup', description: 'Lookup', inputSchema: {}, execute: () => 'ok' }],
+      }],
     });
-    setup.extensions.conversationExtension.mockResolvedValue({
-      baseInstructions: 'base', developerInstructions: 'developer', config: { feature: true },
-    });
-    setup.extensions.hasDynamicTools.mockReturnValue(true);
-    setup.extensions.dynamicToolSpecs.mockReturnValue([{ name: 'lookup' }]);
+    await host.updateConversationSettings({ planMode: true });
+    await expect(host.createConversation({ approvalPreset: 'full-access' })).rejects.toThrow(/full-access/);
+    await expect(host.createConversation({ serviceTier: 'missing' })).rejects.toThrow(/missing/);
+    expect(transport.requests('thread/start')).toHaveLength(0);
 
-    const snapshot = await setup.controller.create({ cwd: '/new', model: 'fast-id' }, {
-      extensionContext: { tenant: 'one' },
+    const created = await host.createConversation({
+      cwd: '/new', threadSource: 'app', serviceTier: 'priority',
+    }, { extensionContext: 'tenant' });
+    expect(transport.lastRequest('thread/start')?.params).toMatchObject({
+      cwd: '/new', threadSource: 'app', serviceName: 'codex_app_sdk', model: 'gpt-mini-runtime', serviceTier: 'priority',
+      approvalPolicy: 'on-request', permissions: ':workspace', baseInstructions: 'start-tenant',
+      developerInstructions: 'Review', config: { review: true }, dynamicTools: [{ name: 'lookup' }],
     });
-
-    expect(setup.host.ensureConnected).toHaveBeenCalledOnce();
-    expect(setup.catalog.loadConversationCatalogs).toHaveBeenCalledWith('/new');
-    expect(setup.settings.threadStartSettings).toHaveBeenCalledWith(expect.objectContaining({
-      cwd: '/new', model: 'fast-id', threadSource: 'app', approvalPreset: 'ask-for-approval',
-    }), ['ask-for-approval', 'full-access']);
-    expect(setup.extensions.conversationExtension).toHaveBeenCalledWith({
-      operation: 'start', conversationId: null, cwd: '/new',
-      createOptions: expect.objectContaining({ cwd: '/new', model: 'fast-id', threadSource: 'app' }),
-      extensionContext: { tenant: 'one' },
-    }, expect.objectContaining({ model: 'fast-id' }), []);
-    expect(setup.client.request).toHaveBeenCalledWith('thread/start', {
-      cwd: '/new', model: 'fast-model', baseInstructions: 'base', developerInstructions: 'developer',
-      config: { feature: true }, dynamicTools: [{ name: 'lookup' }], approvalPolicy: 'on-request',
-      serviceTier: 'priority', threadSource: 'app', serviceName: 'codex_app_sdk',
-    });
-    expect(setup.client.request).toHaveBeenCalledWith('thread/settings/update', {
-      threadId: 'thread-new', effort: 'high',
-      collaborationMode: {
-        mode: 'plan',
-        settings: { model: 'fast-model', reasoning_effort: 'high', developer_instructions: null },
+    expect(transport.lastRequest('thread/settings/update')?.params).toStrictEqual({
+      threadId: 'new', effort: 'high', collaborationMode: {
+        mode: 'plan', settings: { model: 'gpt-mini-runtime', reasoning_effort: 'high', developer_instructions: null },
       },
     });
-    expect(setup.runtimes.get('thread-new')).toMatchObject({
-      hydrated: true, historyMode: 'paginated', cwd: '/tmp/project', activeTurnId: null, turnIds: [], messages: [],
-      answeredClientRequestIds: [], selectedModelId: 'fast-id', selectedReasoningEffort: 'high',
-      selectedServiceTier: 'priority', approvalPreset: 'ask-for-approval',
+    expect(created).toMatchObject({
+      activeConversationId: 'new', messages: [], selectedModelId: 'gpt-mini', selectedReasoningEffort: 'high',
+      selectedServiceTier: 'priority', approvalPreset: 'ask-for-approval', conversations: [{ id: 'new' }, { id: 'thread-existing' }],
     });
-    expect(setup.controller.hostOptions('thread-new')).toStrictEqual({
-      cwd: '/new', extensionContext: { tenant: 'one' }, mcpServers: [],
+    expect(events.filter(e => e.type === 'conversation.selected')).toMatchObject([{ origin: 'action', payload: { conversationId: 'new' } }]);
+    expect(events.filter(e => e.type === 'conversation.permissionsChanged')).toMatchObject([{ conversationId: 'new' }]);
+
+    await host.selectConversation('new');
+    expect(transport.lastRequest('thread/resume')?.params).toStrictEqual({
+      threadId: 'new', cwd: '/new', excludeTurns: true, initialTurnsPage: { limit: 5, sortDirection: 'desc', itemsView: 'full' },
+      baseInstructions: 'resume-tenant', developerInstructions: 'Review', config: { review: true },
     });
-    expect(snapshot.activeConversationId).toBe('thread-new');
-    expect(snapshot.conversations.map(({ id }) => id)).toStrictEqual(['old', 'thread-new']);
-    expect(setup.host.emitSummaryUpserted).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'thread-new' }), 'created', 'action',
-    );
-    expect(setup.host.emitSelected).toHaveBeenCalledWith('thread-new');
-    expectConversationEvents(setup.host, 'thread-new');
-  });
-
-  it('rejects unavailable approval presets before starting a thread', async () => {
-    const setup = setupLifecycle();
-    await expect(setup.controller.create({ approvalPreset: 'approve-for-me' })).rejects.toThrow(
-      "Approval preset 'approve-for-me' is not available",
-    );
-    expect(setup.client.request).not.toHaveBeenCalledWith('thread/start', expect.anything());
-  });
-
-  it('activates a hydrated live runtime but resumes idle and missing conversations', async () => {
-    const setup = setupLifecycle();
-    const live = setup.createRuntime('live', { hydrated: true, busy: true, activeTurnId: 'turn-live' });
-    await expect(setup.controller.select('live')).resolves.toBe(setup.state);
-    expect(setup.host.activateRuntime).toHaveBeenCalledWith(live);
-    expect(setup.client.request).not.toHaveBeenCalledWith('thread/resume', expect.anything());
-
-    const activeOnly = setup.createRuntime('active-only', {
-      hydrated: true, busy: false, activeTurnId: 'turn-active',
-    });
-    await setup.controller.select('active-only');
-    expect(setup.host.activateRuntime).toHaveBeenCalledWith(activeOnly);
-    expect(setup.client.request).not.toHaveBeenCalledWith('thread/resume', expect.anything());
-
-    setup.createRuntime('hydrated-idle', { hydrated: true, busy: false, activeTurnId: null });
-    await setup.controller.select('hydrated-idle');
-    expect(setup.client.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({
-      threadId: 'hydrated-idle',
-    }));
-
-    await setup.controller.select('idle');
-    expect(setup.client.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({
-      threadId: 'idle', excludeTurns: true,
-    }));
-    expect(setup.host.activateRuntime).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'idle' }));
-
-    await setup.controller.resumeDuringBootstrap('bootstrap');
-    expect(setup.client.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({
-      threadId: 'bootstrap',
-    }));
-  });
-
-  it('returns a hydrated runtime immediately only when no load overrides are requested', async () => {
-    const setup = setupLifecycle();
-    const ready = setup.createRuntime('ready', { hydrated: true });
-    await expect(setup.controller.ensureReady('ready')).resolves.toBe(ready);
-    expect(setup.client.request).not.toHaveBeenCalledWith('thread/resume', expect.anything());
-
-    await setup.controller.ensureReady('ready', { cwd: '/override' });
-    expect(setup.client.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({
-      threadId: 'ready', cwd: '/override',
-    }));
-    expect(setup.host.activateRuntime).not.toHaveBeenCalled();
-    expect(setup.host.emitHistoryReplaced).toHaveBeenCalledWith('ready', 'load', 'action');
-  });
-
-  it('shares an in-flight hydration and permits retry after it rejects', async () => {
-    const diagnostics: HarnessDiagnostic[] = [];
-    const setup = setupLifecycle({ onDiagnostic: (record: HarnessDiagnostic) => diagnostics.push(record) });
-    const firstResume = deferred<unknown>();
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'thread/resume') return firstResume.promise;
-      return responseFor(method, params);
-    });
-    const first = setup.controller.ensureReady('shared');
-    const second = setup.controller.ensureReady('shared');
-    await vi.waitFor(() => {
-      expect(setup.client.request.mock.calls.filter(([method]) => method === 'thread/resume')).toHaveLength(1);
-    });
-    firstResume.reject(new Error('resume failed'));
-    await expect(first).rejects.toThrow('resume failed');
-    await expect(second).rejects.toThrow('resume failed');
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('shared', {
-      historyLoading: false, error: 'resume failed',
-    });
-
-    expect(diagnostics).toContainEqual(expect.objectContaining({
-      layer: 'codex-sdk', stage: 'resume.failed', threadId: 'shared', stageMs: expect.any(Number), elapsedMs: expect.any(Number),
-    }));
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => responseFor(method, params));
-    await expect(setup.controller.ensureReady('shared')).resolves.toMatchObject({
-      threadId: 'shared', hydrated: true,
-    });
-    expect(setup.client.request.mock.calls.filter(([method]) => method === 'thread/resume')).toHaveLength(2);
-  });
-
-  it('isolates diagnostic observers and error handlers from successful and failed resumes', async () => {
-    const observerError = new Error('diagnostic sink failed');
-    const onListenerError = vi.fn(() => { throw new Error('error sink failed'); });
-    const setup = setupLifecycle({ onDiagnostic: () => { throw observerError; }, onListenerError });
-    await expect(setup.controller.ensureReady('healthy')).resolves.toMatchObject({ hydrated: true });
-    expect(onListenerError).toHaveBeenCalledWith(observerError);
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'thread/resume') throw new Error('native resume failed');
-      return responseFor(method, params);
-    });
-    await expect(setup.controller.ensureReady('failed')).rejects.toThrow('native resume failed');
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('failed', { historyLoading: false, error: 'native resume failed' });
-  });
-
-  it('keeps a live compaction marker in persisted history order during hydration', async () => {
-    const setup = setupLifecycle();
-    const resume = deferred<unknown>();
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'thread/resume') return resume.promise;
-      return responseFor(method, params);
-    });
-
-    const hydration = setup.controller.ensureReady('compacted');
-    await vi.waitFor(() => expect(setup.runtimes.has('compacted')).toBe(true));
-    const loadingRuntime = setup.runtimes.get('compacted');
-    if (!loadingRuntime) throw new Error('Missing loading runtime');
-    loadingRuntime.messages = [{
-      id: 'compaction-turn-compaction',
-      kind: 'compaction',
-      role: 'assistant',
-      status: 'streaming',
-      turnId: 'turn-compaction',
-      parts: [],
-      createdAt: '2026-01-01T00:00:00.000Z',
-      metadata: { conversationId: 'compacted', turnId: 'turn-compaction' },
-    }];
-
-    const resumedThread: v2.Thread = {
-      ...thread('compacted', false),
-      status: { type: 'active', activeFlags: [] },
-      turns: [turn('turn-compaction', 'inProgress', [
-        {
-          type: 'userMessage', id: 'user-compaction', clientId: null,
-          content: [{ type: 'text', text: 'Continue after compaction.', text_elements: [] }],
-        },
-        { type: 'agentMessage', id: 'before', text: 'Before.', phase: null, memoryCitation: null, delivery: null, questions: null },
-        { type: 'contextCompaction', id: 'compaction' },
-        { type: 'agentMessage', id: 'after', text: 'After.', phase: null, memoryCitation: null, delivery: null, questions: null },
-      ])],
-    };
-    resume.resolve(resumeResponse(resumedThread));
-    await hydration;
-
-    expect(setup.runtimes.get('compacted')?.messages.map(({ id }) => id)).toStrictEqual([
-      'user-compacted-turn-compaction-user-compaction',
-      'assistant-turn-compaction',
-      'compaction-turn-compaction',
-      'assistant-turn-compaction-segment-1',
-    ]);
-  });
-
-  it.each(['forget', 'clear', 'resetHydrations'] as const)(
-    '%s invalidates an in-flight hydration so a replacement load can start',
-    async (method) => {
-      const setup = setupLifecycle();
-      const firstResume = deferred<unknown>();
-      const secondResume = deferred<unknown>();
-      let resumeCount = 0;
-      setup.client.request.mockImplementation(async (requestMethod: string, params?: unknown) => {
-        if (requestMethod === 'thread/resume') {
-          resumeCount += 1;
-          return resumeCount === 1 ? firstResume.promise : secondResume.promise;
-        }
-        return responseFor(requestMethod, params);
-      });
-      const first = setup.controller.ensureReady('replace');
-      await vi.waitFor(() => expect(resumeCount).toBe(1));
-      if (method === 'forget') setup.controller.forget('replace');
-      else setup.controller[method]();
-      const second = setup.controller.ensureReady('replace');
-      await vi.waitFor(() => expect(resumeCount).toBe(2));
-
-      firstResume.resolve(resumeResponse(thread('replace', true)));
-      await first;
-      const third = setup.controller.ensureReady('replace', { cwd: '/replacement' });
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      expect(resumeCount).toBe(2);
-      secondResume.resolve(resumeResponse(thread('replace', true)));
-      await Promise.all([second, third]);
-    },
-  );
-
-  it('omits absent thread options and does not invent selections without a model', async () => {
-    const setup = setupLifecycle();
-    const started = resumeResponse({ ...thread('thread-new', false), cwd: '/thread-cwd' });
-    started.cwd = '/response-cwd';
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => (
-      method === 'thread/start' ? started : responseFor(method, params)
-    ));
-
-    await setup.controller.create();
-
-    expect(setup.client.request).toHaveBeenCalledWith('thread/start', {
-      cwd: '/default', approvalPolicy: 'on-request', serviceTier: null, serviceName: 'codex_app_sdk',
-    });
-    expect(setup.client.request).not.toHaveBeenCalledWith('thread/settings/update', expect.anything());
-    expect(setup.runtimes.get('thread-new')).toMatchObject({
-      historyMode: 'paginated', cwd: '/response-cwd', selectedModelId: null, selectedReasoningEffort: 'medium',
-      selectedServiceTier: null, approvalPreset: 'ask-for-approval',
-    });
-  });
-
-  it('preserves paginated history mode across create, resume, and history resync', async () => {
-    const setup = setupLifecycle();
-    const paginatedThread = (id: string): v2.Thread => ({
-      ...thread(id, false), historyMode: 'paginated',
-    });
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => {
-      const threadId = String((params as { threadId?: string } | undefined)?.threadId ?? 'thread-new');
-      if (method === 'thread/start') return resumeResponse(paginatedThread('thread-new'));
-      if (method === 'thread/resume') return resumeResponse(paginatedThread(threadId));
-      if (method === 'thread/read') return { thread: paginatedThread(threadId) };
-      return responseFor(method, params);
-    });
-
-    await setup.controller.create();
-    await setup.controller.select('resumed');
-    await setup.controller.readHistory('resumed');
-
-    expect(setup.runtimes.get('thread-new')?.historyMode).toBe('paginated');
-    expect(setup.runtimes.get('resumed')?.historyMode).toBe('paginated');
+    expect(transport.requests('thread/turns/list')).toHaveLength(0);
+    expect(host.getSnapshot().historyState).toMatchObject({ loadingStrategy: 'eager', fullyLoaded: true, hasOlder: false });
   });
 
   it.each([
-    { approvalMode: 'never' as const },
-    { permissionMode: 'full-access' as const },
-  ])('does not inherit an approval preset when legacy policy is explicit', async (policy) => {
-    const setup = setupLifecycle();
-    setup.state.approvalPreset = 'ask-for-approval';
-    await setup.controller.create(policy);
-    expect(setup.settings.threadStartSettings).toHaveBeenCalledWith(
-      expect.not.objectContaining({ approvalPreset: expect.anything() }),
-      ['ask-for-approval', 'full-access'],
-    );
+    [{ approvalMode: 'never' }, 'read-only'],
+    [{ permissionMode: 'full-access' }, 'danger-full-access'],
+  ] as const)('honors explicit policy %o without inventing a model or inheriting a preset', async (policy, sandbox) => {
+    const { host, transport } = await connectHost({
+      'model/list': () => ({ data: [], nextCursor: null }),
+      'thread/start': () => resumeResponse(thread('new', false)),
+    }, { ...noSelection, cwd: '/default' });
+    await host.createConversation(policy);
+    expect(transport.lastRequest('thread/start')?.params).toStrictEqual({
+      cwd: '/default', serviceName: 'codex_app_sdk', serviceTier: null, approvalPolicy: 'never', sandbox,
+    });
+    expect(transport.requests('thread/settings/update')).toHaveLength(0);
+    expect(host.getSnapshot().selectedModelId).toBeNull();
   });
 
-  it('retains current model selections and rejects an unavailable explicit service tier', async () => {
-    const current = { ...models[1]!, isDefault: true };
-    const setup = setupLifecycle();
-    Object.assign(setup.state, {
-      models: [current], selectedModelId: 'fast-id', selectedReasoningEffort: 'high',
-      selectedServiceTier: null,
-    });
-    await setup.controller.create();
-    expect(setup.client.request).toHaveBeenCalledWith('thread/start', expect.objectContaining({
-      model: 'fast-model', serviceTier: null,
-    }));
-    expect(setup.runtimes.get('thread-new')).toMatchObject({
-      selectedModelId: 'fast-id', selectedReasoningEffort: 'high', selectedServiceTier: null,
-    });
-
-    const selectedTier = setupLifecycle();
-    selectedTier.state.models = [{
-      ...current,
-      serviceTiers: [
-        { id: 'standard', name: 'Standard', description: 'Normal' },
-        { id: 'priority', name: 'Priority', description: 'Fast' },
-      ],
-    }];
-    selectedTier.state.selectedModelId = 'fast-id';
-    selectedTier.state.selectedReasoningEffort = 'high';
-    selectedTier.state.selectedServiceTier = 'standard';
-    await selectedTier.controller.create();
-    expect(selectedTier.client.request).toHaveBeenCalledWith('thread/start', expect.objectContaining({
-      serviceTier: 'standard',
-    }));
-
-    const invalid = setupLifecycle();
-    invalid.state.models = [current];
-    await expect(invalid.controller.create({ model: 'fast-id', serviceTier: 'unavailable' })).rejects.toThrow(
-      "Service tier 'unavailable' is not available for 'Fast'",
-    );
-    expect(invalid.client.request).not.toHaveBeenCalledWith('thread/start', expect.anything());
+  it('keeps the selected tier unless the caller explicitly clears it', async () => {
+    const { host, transport } = await connectHost({
+      'thread/start': () => resumeResponse(thread('new', false)),
+      'thread/settings/update': () => ({}),
+    }, noSelection);
+    await host.updateConversationSettings({ serviceTier: 'priority' });
+    await host.createConversation();
+    await host.createConversation({ serviceTier: null });
+    expect(transport.requests('thread/start').map(r => r.params.serviceTier)).toEqual(['priority', null]);
   });
 
-  it('returns an isolated history snapshot for a busy conversation without resyncing', async () => {
-    const setup = setupLifecycle();
-    const runtime = setup.createRuntime('busy', {
-      hydrated: true,
-      busy: true,
-      activeTurnId: 'turn-live',
-      messages: [conversationMessage('message-1', 'Working')],
-      threadStatus: { type: 'active', activeFlags: [] },
+  it('shares a failed load, isolates diagnostic failures and retries with an explicit folder', async () => {
+    const pending = deferred<v2.ThreadResumeResponse>();
+    const diagnostics: string[] = [];
+    const observerError = new Error('observer failed');
+    const onListenerError = vi.fn(() => { throw new Error('error sink failed'); });
+    let fail = true;
+    const { host, transport, events } = await connectHost({
+      'thread/resume': ({ threadId }) => fail ? pending.promise : resumeResponse(thread(threadId, true)),
+    }, {
+      ...noSelection, onListenerError,
+      onDiagnostic: record => {
+        if (record.layer === 'codex-sdk') { diagnostics.push(record.stage); throw observerError; }
+      },
     });
-    const history = await setup.controller.readHistory('busy');
-
-    expect(history).toEqual({
-      conversationId: 'busy', messages: runtime.messages, threadStatus: runtime.threadStatus,
-    });
-    expect(history.messages).not.toBe(runtime.messages);
-    expect(history.threadStatus).not.toBe(runtime.threadStatus);
-    expect(setup.client.request).not.toHaveBeenCalledWith('thread/read', expect.anything());
-    await expect(setup.controller.readHistory('')).rejects.toThrow('There is no active conversation');
+    const chat = host.conversation('shared');
+    const loads = Promise.allSettled([chat.load(), chat.load()]);
+    await vi.waitFor(() => expect(transport.requests('thread/resume')).toHaveLength(1));
+    pending.reject(new Error('offline'));
+    expect(await loads).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }]);
+    expect(chat.getSnapshot()).toMatchObject({ historyLoading: false, error: 'offline' });
+    expect(diagnostics).toContain('resume.failed');
+    expect(onListenerError).toHaveBeenCalledWith(observerError);
+    fail = false;
+    await chat.load();
+    await chat.load();
+    await chat.load({ cwd: '/override' });
+    expect(transport.requests('thread/resume').map(r => r.params.cwd)).toEqual([undefined, undefined, '/override']);
+    expect(chat.getSnapshot()).toMatchObject({ historyLoading: false, error: null });
+    expect(host.getSnapshot().activeConversationId).toBeNull();
+    expect(events.filter(e => e.type === 'conversation.historyReplaced').map(e => e.payload.reason)).toEqual(['load', 'load']);
   });
 
-  it('resyncs complete history, updates the active projection, and emits semantic events', async () => {
-    const setup = setupLifecycle();
-    setup.state.activeConversationId = 'history';
-    const runtime = setup.createRuntime('history', {
-      hydrated: true,
-      activeTurnId: 'turn-live',
-      turnIds: ['turn-old', 'turn-live'],
-      messages: [conversationMessage('message-history', 'Complete history')],
-      loadingStrategy: 'eager',
-      historyCursor: 'old-cursor',
-      historyHasOlder: true,
-      historyLoadingOlder: true,
-      threadStatus: { type: 'active', activeFlags: [] },
+  it.each(['forget', 'account switch', 'reconnect'])('keeps a replacement load independent after %s', async reset => {
+    const gates = [deferred<void>(), deferred<void>()];
+    const folders: (string | undefined)[] = [];
+    let account: v2.Account = { type: 'apiKey' };
+    const { host, transport } = await connectHost({
+      'account/read': () => ({ account, requiresOpenaiAuth: true, workspaceRouting: null }),
+    }, {
+      ...noSelection, extensions: [{ configureConversation: async ({ cwd }) => {
+        const index = folders.push(cwd) - 1;
+        await gates[index]?.promise;
+        return {};
+      } }],
     });
-    const result = await setup.controller.readHistory('history');
-
-    expect(setup.client.request).toHaveBeenCalledWith('thread/read', {
-      threadId: 'history', includeTurns: false,
-    });
-    expect(setup.conversations.refreshCompleteHistory).toHaveBeenCalledWith('history');
-    expect(setup.host.createRuntime).toHaveBeenCalledWith('history', {
-      historyLoading: true, error: null,
-    });
-    expect(setup.host.activateRuntime).toHaveBeenCalledWith(runtime);
-    expect(runtime).toMatchObject({
-      hydrated: true, historyMode: 'paginated', historyLoading: false, activeTurnId: 'turn-live',
-      turnIds: ['turn-old', 'turn-live'], loadingStrategy: 'eager', historyCursor: null,
-      historyHasOlder: false, historyLoadingOlder: false, fullHistoryHydrated: true,
-      busy: true, threadStatus: { type: 'idle' },
-    });
-    expect(setup.state).toMatchObject({
-      busy: true, messages: runtime.messages, historyLoading: false,
-      conversations: [expect.objectContaining({ id: 'history', turnCount: 2 })],
-    });
-    expect(setup.host.emitSummaryUpserted).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'history', turnCount: 2 }), 'updated', 'action',
-    );
-    expect(setup.host.emitHistoryReplaced).toHaveBeenCalledWith('history', 'resync', 'action');
-    expect(setup.host.emitConversationActivity).toHaveBeenCalledWith('history', 'action');
-    expect(result).toEqual({
-      conversationId: 'history', messages: runtime.messages, threadStatus: { type: 'idle' },
-    });
+    // Pause before the RPC so that even a disconnect cannot settle the old load.
+    const first = host.conversation('shared').load({ cwd: '/old' });
+    await vi.waitFor(() => expect(folders).toHaveLength(1));
+    if (reset === 'forget') host.forgetConversation('shared');
+    if (reset === 'account switch') {
+      account = { type: 'chatgpt', workspaceName: null, email: 'next@example.test', planType: 'plus' };
+      await host.refreshAccount();
+    }
+    if (reset === 'reconnect') {
+      transport.fail(new Error('offline'));
+      await host.connect();
+    }
+    const chat = host.conversation('shared');
+    const replacement = chat.load();
+    await vi.waitFor(() => expect(folders).toHaveLength(2));
+    gates[0]!.resolve();
+    await first;
+    const concurrent = chat.load({ cwd: '/different' });
+    gates[1]!.resolve();
+    await Promise.all([replacement, concurrent]);
+    expect(folders).toEqual(['/old', reset === 'reconnect' ? '/old' : undefined]);
+    expect(transport.requests('thread/resume')).toHaveLength(2);
   });
 
-  it('does not project background history and reports mismatched or failed reads', async () => {
-    const background = setupLifecycle();
-    background.state.activeConversationId = 'foreground';
-    background.createRuntime('background', { hydrated: true, messages: [conversationMessage('bg', 'Background')] });
-    await background.controller.readHistory('background');
-    expect(background.host.activateRuntime).not.toHaveBeenCalled();
-    expect(background.host.runtimeProjection).not.toHaveBeenCalled();
+  it('keeps paginated turns editable after creation, resume and a full history refresh', async () => {
+    const { host, transport, events } = await connectHost({
+      'thread/start': () => resumeResponse(thread('new', false)),
+      'thread/settings/update': () => ({}),
+      'turn/start': () => ({ turn: turn('sent', 'completed', []) }),
+      'thread/read': ({ threadId }) => ({ readState: null, thread: thread(threadId, false) }),
+      'thread/revert': ({ threadId }) => ({ thread: thread(threadId, false), turnsBackwardsCursor: null, itemsBackwardsCursor: null }),
+    }, noSelection);
+    await expect(host.readConversationHistory()).rejects.toThrow(/active conversation/);
+    await host.createConversation();
+    await host.sendMessage('First');
+    await host.deleteTurn('sent');
+    await host.selectConversation('resumed');
+    await host.deleteTurn('turn-history');
+    expect(host.getSnapshot().messages).toEqual([]);
 
-    const mismatch = setupLifecycle();
-    mismatch.createRuntime('requested', { hydrated: true });
-    mismatch.client.request.mockImplementation(async (method: string, params?: unknown) => (
-      method === 'thread/read' ? { thread: thread('different', false) } : responseFor(method, params)
-    ));
-    await expect(mismatch.controller.readHistory('requested')).rejects.toThrow(
-      "Codex thread/read returned 'different' for requested thread 'requested'",
-    );
-    expect(mismatch.host.patchRuntime).toHaveBeenCalledWith('requested', {
-      historyLoading: false,
-      error: "Codex thread/read returned 'different' for requested thread 'requested'",
+    const history = await host.readConversationHistory();
+    expect(transport.lastRequest('thread/read')?.params).toStrictEqual({ threadId: 'resumed', includeTurns: false });
+    expect(history).toMatchObject({ conversationId: 'resumed', messages: [{ role: 'user' }, { role: 'assistant' }] });
+    expect(host.getSnapshot()).toMatchObject({
+      historyLoading: false, messages: history.messages, historyState: { hasOlder: false, fullyLoaded: true },
     });
-  });
-
-  it('resumes fallback-paged history with goal, extensions, eager hydration, and exact state', async () => {
-    const setup = setupLifecycle({ loadingStrategy: 'eager' });
-    setup.state.models = models;
-    setup.state.selectedModelId = 'current-id';
-    setup.state.activeConversationId = 'target';
-    setup.controller.rememberHostOptions('target', { cwd: '/remembered', extensionContext: { tenant: 'old' } });
-    setup.extensions.conversationExtension.mockResolvedValue({
-      baseInstructions: 'resume base', developerInstructions: 'resume developer', config: { resume: true },
+    expect(events.filter(e => e.type === 'conversation.historyReplaced').at(-1)).toMatchObject({
+      origin: 'action', conversationId: 'resumed', payload: { reason: 'resync', messages: history.messages },
     });
-    const completed = turn('turn-old', 'completed', [
-      { type: 'userMessage', id: 'user-old', clientId: null, content: [{ type: 'text', text: 'Old', text_elements: [] }] },
+    await host.deleteTurn('turn-history');
+    expect(transport.requests('thread/revert').map(r => r.params)).toStrictEqual([
+      { threadId: 'new', beforeTurnId: 'sent' },
+      { threadId: 'resumed', beforeTurnId: 'turn-history' },
+      { threadId: 'resumed', beforeTurnId: 'turn-history' },
     ]);
-    const running = turn('turn-live', 'inProgress', [
-      { type: 'agentMessage', id: 'agent-live', text: 'Working', phase: null, memoryCitation: null, delivery: null, questions: null },
+  });
+
+  it('isolates background reads and rejects mismatched thread identities even if goal lookup fails', async () => {
+    const { host } = await connectHost({
+      'thread/resume': ({ threadId }) => resumeResponse(thread(threadId === 'bad-resume' ? 'wrong' : threadId, true)),
+      'thread/goal/get': () => { throw new Error('unsupported'); },
+      'thread/read': ({ threadId }) => ({ readState: null, thread: thread(threadId === 'bad-read' ? 'wrong' : threadId, false) }),
+    });
+    const before = host.getSnapshot();
+    const history = await host.conversation('background').readHistory();
+    expect(history.messages[0]?.metadata?.conversationId).toBe('background');
+    for (const id of ['bad-read', 'bad-resume']) {
+      const chat = host.conversation(id);
+      await expect(chat.readHistory()).rejects.toThrow(/wrong/);
+      expect(chat.getSnapshot()).toMatchObject({ historyLoading: false, error: expect.stringContaining(id) });
+    }
+    expect(host.getSnapshot()).toMatchObject({
+      activeConversationId: before.activeConversationId, messages: before.messages, error: null, goal: null,
+    });
+  });
+
+  it('falls back to a separate first page and reads live history without resuming the thread again', async () => {
+    const goal = testGoal({ threadId: 'live' });
+    const { host, transport, events } = await connectHost({
+      'thread/goal/get': () => ({ goal }),
+      'thread/resume': () => {
+        const response = resumeResponse({ ...thread('live', false), status: { type: 'active', activeFlags: [] } });
+        // Legacy servers supplied only the thread-level cwd.
+        Reflect.deleteProperty(response, 'cwd');
+        return { ...response, initialTurnsPage: null };
+      },
+      'thread/turns/list': () => ({
+        data: [turn('now', 'inProgress', []), ...thread('live', true).turns], nextCursor: 'older', backwardsCursor: null,
+      }),
+    }, noSelection);
+    const chat = host.conversation('live');
+    await chat.load({ cwd: '/requested' });
+    await host.selectConversation('live');
+    expect(transport.requests('thread/resume')).toHaveLength(1);
+    expect(transport.requests('thread/turns/list').map(r => r.params)).toStrictEqual([
+      { threadId: 'live', cursor: null, limit: 5, sortDirection: 'desc', itemsView: 'full' },
     ]);
-    const resumedThread = { ...thread('target', false), historyMode: 'legacy' as const };
-    resumedThread.status = { type: 'active', activeFlags: [] };
-    const response = resumeResponse(resumedThread) as unknown as Record<string, unknown>;
-    delete response.initialTurnsPage;
-    response.cwd = null;
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'thread/resume') return response;
-      if (method === 'thread/goal/get') return { goal: goal('target') };
-      if (method === 'thread/turns/list') {
-        return { data: [running, completed], nextCursor: 'older', backwardsCursor: null };
-      }
-      return responseFor(method, params);
+    expect(chat.getSnapshot()).toMatchObject({
+      goal, busy: true, activeTurnId: 'now', turnIds: ['turn-history', 'now'],
+      historyState: { hasOlder: true, fullyLoaded: false, loadingStrategy: 'lazy' },
     });
-
-    const result = await setup.controller.select('target');
-
-    expect(setup.extensions.conversationExtension).toHaveBeenCalledWith({
-      operation: 'resume', conversationId: 'target', cwd: '/remembered',
-      extensionContext: { tenant: 'old' },
-    }, {}, []);
-    expect(setup.client.request).toHaveBeenCalledWith('thread/resume', {
-      threadId: 'target', excludeTurns: true,
-      initialTurnsPage: { limit: 5, sortDirection: 'desc', itemsView: 'full' },
-      cwd: '/remembered', baseInstructions: 'resume base', developerInstructions: 'resume developer',
-      config: { resume: true },
-    });
-    expect(setup.client.request).toHaveBeenCalledWith('thread/turns/list', {
-      threadId: 'target', cursor: null, limit: 5, sortDirection: 'desc', itemsView: 'full',
-    });
-    expect(setup.client.request).toHaveBeenCalledWith('thread/goal/get', { threadId: 'target' });
-    expect(setup.catalog.loadConversationCatalogs).toHaveBeenCalledWith('/tmp/project');
-    const runtime = setup.runtimes.get('target');
-    expect(runtime).toMatchObject({
-      hydrated: true, historyMode: 'legacy', loadingStrategy: 'eager', historyCursor: 'older', historyHasOlder: true,
-      historyLoadingOlder: false, fullHistoryHydrated: false, cwd: '/tmp/project', historyLoading: false,
-      activeTurnId: 'turn-live', turnIds: ['turn-old', 'turn-live'], busy: true,
-      goal: goal('target'), threadStatus: { type: 'active', activeFlags: [] },
-    });
-    expect(runtime?.messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'user' }),
-      expect.objectContaining({ role: 'assistant', status: 'streaming' }),
-    ]));
-    expect(setup.host.emitSummaryUpserted).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'target', turnCount: 2 }), 'resumed', 'action',
-    );
-    expect(setup.host.emitHistoryReplaced).toHaveBeenCalledWith('target', 'resume', 'action');
-    expectConversationEvents(setup.host, 'target');
-    expect(setup.conversations.hydrateCompleteHistory).toHaveBeenCalledWith('target', {
-      cursor: 'older', initialPageLoaded: true,
-    });
-    expect(result).toBe(setup.state);
+    expect(events.find(e => e.type === 'conversation.permissionsChanged')?.payload.cwd).toBe('/tmp/project');
+    const history = await chat.readHistory();
+    expect(transport.requests('thread/read')).toHaveLength(0);
+    expect(history.messages).toEqual(chat.getSnapshot().messages);
+    history.messages.splice(0);
+    expect(chat.getSnapshot().messages.length).toBeGreaterThan(0);
   });
 
-  it('omits absent resume extensions and marks a terminal initial page fully hydrated', async () => {
-    const setup = setupLifecycle();
-    await setup.controller.select('terminal');
-
-    expect(setup.client.request).toHaveBeenCalledWith('thread/resume', {
-      threadId: 'terminal', excludeTurns: true,
-      initialTurnsPage: { limit: 5, sortDirection: 'desc', itemsView: 'full' },
+  it('merges a live compaction marker at its historical position without losing the streaming state', async () => {
+    const resume = deferred<v2.ThreadResumeResponse>();
+    const { host, transport } = await connectHost({ 'thread/resume': () => resume.promise }, noSelection);
+    const chat = host.conversation('chat');
+    const loading = chat.load();
+    await vi.waitFor(() => expect(transport.requests('thread/resume')).toHaveLength(1));
+    const marker = { type: 'contextCompaction', id: 'marker' } as const;
+    transport.emitNotification('item/started', { threadId: 'chat', turnId: 't', startedAtMs: 1, item: marker });
+    const agent = (id: string): v2.ThreadItem => ({
+      type: 'agentMessage', id, text: id, phase: null, memoryCitation: null, delivery: null, questions: null,
     });
-    expect(setup.runtimes.get('terminal')).toMatchObject({
-      historyMode: 'paginated', historyCursor: null, historyHasOlder: false,
-      fullHistoryHydrated: true, loadingStrategy: 'lazy',
-    });
-    expect(setup.conversations.hydrateCompleteHistory).not.toHaveBeenCalled();
-  });
-
-  it('keeps a lazy nonterminal history page demand-loaded', async () => {
-    const setup = setupLifecycle();
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'thread/resume') {
-        const response = resumeResponse(thread('lazy', false));
-        response.initialTurnsPage = { data: [], nextCursor: 'older', backwardsCursor: null };
-        return response;
-      }
-      return responseFor(method, params);
-    });
-    await setup.controller.select('lazy');
-    expect(setup.runtimes.get('lazy')).toMatchObject({
-      historyCursor: 'older', historyHasOlder: true, fullHistoryHydrated: false, loadingStrategy: 'lazy',
-    });
-    expect(setup.conversations.hydrateCompleteHistory).not.toHaveBeenCalled();
-  });
-
-  it('does not launch eager background hydration for a terminal page', async () => {
-    const setup = setupLifecycle({ loadingStrategy: 'eager' });
-    await setup.controller.select('eager-terminal');
-    expect(setup.runtimes.get('eager-terminal')).toMatchObject({
-      historyCursor: null, fullHistoryHydrated: true, loadingStrategy: 'eager',
-    });
-    expect(setup.conversations.hydrateCompleteHistory).not.toHaveBeenCalled();
-  });
-
-  it('tolerates goal lookup failure but rejects a mismatched resumed thread and records the error', async () => {
-    const setup = setupLifecycle();
-    setup.client.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'thread/resume') return resumeResponse(thread('wrong', false));
-      if (method === 'thread/goal/get') throw new Error('unsupported');
-      return responseFor(method, params);
-    });
-    await expect(setup.controller.select('expected')).rejects.toThrow(
-      "Codex thread/resume returned 'wrong' for requested thread 'expected'",
-    );
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('expected', {
-      historyLoading: false,
-      error: "Codex thread/resume returned 'wrong' for requested thread 'expected'",
-    });
+    resume.resolve(resumeResponse({
+      ...thread('chat', false), status: { type: 'active', activeFlags: [] },
+      turns: [turn('t', 'inProgress', [agent('before'), marker, agent('after')])],
+    }));
+    await loading;
+    expect(chat.getSnapshot().messages).toMatchObject([
+      { parts: [{ text: 'before' }] }, { kind: 'compaction', status: 'streaming' }, { parts: [{ text: 'after' }] },
+    ]);
   });
 });
-
-function setupLifecycle(options: Record<string, unknown> = {}) {
-  const state = initialHostSnapshot(initialAuthentication());
-  const runtimes = new Map<string, ThreadRuntimeState>();
-  const host: CodexHostLifecycleDependencies = {
-    activateRuntime: vi.fn((runtime: ThreadRuntimeState) => {
-      state.activeConversationId = runtime.threadId;
-      Object.assign(state, runtimeProjection(runtime, [], []));
-    }),
-    createRuntime: vi.fn((threadId: string, patch: ThreadRuntimePatch = {}) => {
-      const current = runtimes.get(threadId);
-      if (current) {
-        Object.assign(current, patch);
-        return current;
-      }
-      const runtime = createThreadRuntime(threadId, state, patch);
-      runtimes.set(threadId, runtime);
-      return runtime;
-    }),
-    emitConversationActivity: vi.fn(), emitConversationPermissions: vi.fn(),
-    emitConversationSettings: vi.fn(), emitConversationSkills: vi.fn(),
-    emitHistoryReplaced: vi.fn(), emitSelected: vi.fn(), emitSummaryUpserted: vi.fn(),
-    ensureConnected: vi.fn(async () => undefined), getSnapshot: vi.fn(() => state),
-    observeEmptyConversation: vi.fn(),
-    getState: vi.fn(() => state), patch: vi.fn((patch: Partial<CodexSnapshot>) => Object.assign(state, patch)),
-    patchRuntime: vi.fn((threadId: string, patch: ThreadRuntimePatch) => {
-      const runtime = runtimes.get(threadId);
-      if (runtime) Object.assign(runtime, patch);
-    }),
-    requireRuntime: vi.fn((threadId: string) => {
-      const runtime = runtimes.get(threadId);
-      if (!runtime) throw new Error(`Missing runtime '${threadId}'`);
-      return runtime;
-    }),
-    runtime: vi.fn((threadId: string) => runtimes.get(threadId)),
-    runtimeProjection: vi.fn((runtime: ThreadRuntimeState) => runtimeProjection(runtime, [], [])),
-    snapshotForRuntime: vi.fn((runtime: ThreadRuntimeState) => ({
-      ...state, ...runtimeProjection(runtime, [], []), activeConversationId: runtime.threadId,
-    })),
-  };
-  const client = {
-    request: vi.fn<(method: string, params?: unknown) => Promise<unknown>>(
-      async (method, params) => responseFor(method, params),
-    ),
-  };
-  const catalog = {
-    loadConversationCatalogs: vi.fn(async () => catalogs()),
-  };
-  const extensions = {
-    defaultMcpServers: [],
-    conversationExtension: vi.fn(async () => ({})),
-    hasDynamicTools: vi.fn(() => false),
-    dynamicToolSpecs: vi.fn<() => unknown[]>(() => []),
-  };
-  const settings = {
-    threadStartSettings: vi.fn(() => ({ approvalPolicy: 'on-request' })),
-  };
-  const conversations = {
-    loadLoadedTurnHistory: vi.fn(async () => undefined),
-    hydrateCompleteHistory: vi.fn(async () => undefined),
-    refreshCompleteHistory: vi.fn(async () => undefined),
-  };
-  const controller = new CodexHostLifecycleController(
-    client as never,
-    { cwd: '/default', loadingStrategy: 'lazy', ...options } as never,
-    catalog as never,
-    extensions as never,
-    settings as never,
-    conversations as never,
-    host,
-  );
-  const createRuntime = (threadId: string, patch: ThreadRuntimePatch = {}) => host.createRuntime(threadId, patch);
-  return { catalog, client, controller, conversations, createRuntime, extensions, host, runtimes, settings, state };
-}
-
-function responseFor(method: string, params?: unknown): unknown {
-  const threadId = String((params as { threadId?: string } | undefined)?.threadId ?? 'thread-new');
-  if (method === 'thread/start') return resumeResponse(thread('thread-new', false));
-  if (method === 'thread/resume') return resumeResponse(thread(threadId, true));
-  if (method === 'thread/goal/get') return { goal: null };
-  if (method === 'thread/turns/list') {
-    return { data: [turn('turn-fallback', 'completed', [])], nextCursor: null, backwardsCursor: null };
-  }
-  if (method === 'thread/read') return { thread: thread(threadId, false) };
-  return {};
-}
-
-function catalogs() {
-  return {
-    approvalPresets: ['ask-for-approval', 'full-access'] as const,
-    permissionProfiles: [{ id: ':workspace', description: null, allowed: true }],
-    skillCatalogStatus: 'loaded' as const,
-    skills: [],
-  };
-}
-
-function summary(id: string) {
-  return {
-    id, title: id, preview: '', cwd: `/workspace/${id}`, status: 'idle' as const, turnCount: 0,
-    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-  };
-}
-
-function conversationMessage(id: string, text: string) {
-  return {
-    id, role: 'assistant' as const, status: 'complete' as const,
-    parts: [{ type: 'text' as const, text }],
-  };
-}
-
-function goal(threadId: string) {
-  return {
-    threadId, objective: 'Ship it', status: 'active' as const, tokenBudget: null,
-    tokensUsed: 10, timeUsedSeconds: 20, createdAt: 1, updatedAt: 2,
-  };
-}
-
-function expectConversationEvents(host: CodexHostLifecycleDependencies, threadId: string) {
-  expect(host.emitConversationActivity).toHaveBeenCalledWith(threadId, 'action');
-  expect(host.emitConversationSettings).toHaveBeenCalledWith(threadId, 'action');
-  expect(host.emitConversationSkills).toHaveBeenCalledWith(threadId, 'action');
-  expect(host.emitConversationPermissions).toHaveBeenCalledWith(threadId, 'action');
-}

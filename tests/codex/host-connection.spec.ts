@@ -1,9 +1,24 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CodexAppServerClient, type CodexRequestSettledInfo, type v2 } from '@korus-dev/codex-sdk';
-import { CodexHost } from '../../src/providers/codex';
+import { CodexHost, type CodexHostOptions } from '../../src/providers/codex';
 import type { HarnessDiagnostic } from '../../src/diagnostics';
 import type { CodexEvent } from '../../src/internal';
-import { configRequirements, MockCodexAppServer, createHarness, deferred, lastRequest, pluginSummary, requestsFor, resumeResponse, thread, turn } from './helpers/host-fixture';
+import { configRequirements, MockCodexAppServer, deferred, pluginSummary, resumeResponse, thread, turn } from './helpers/host-fixture';
+import type { MockCodexAppServerHandlers } from './helpers/mock-codex-app-server';
+
+function connection(
+  handlers: MockCodexAppServerHandlers = {},
+  options: Pick<CodexHostOptions, 'autoSelectFirstConversation' | 'cwd'> = {},
+) {
+  const transport = new MockCodexAppServer(handlers);
+  const host = new CodexHost({ ...options, client: new CodexAppServerClient(transport) });
+  onTestFinished(() => host.close());
+  return { host, transport };
+}
+
+function threadList(...ids: string[]): v2.ThreadListResponse {
+  return { data: ids.map(id => thread(id, false)), readStates: null, nextCursor: null, backwardsCursor: null };
+}
 
 describe('CodexHost', () => {
   it('validates the trusted top-level CODEX_HOME seam and rejects transport conflicts', () => {
@@ -25,7 +40,10 @@ describe('CodexHost', () => {
   });
 
   it('enters an error state after disconnect and reconnects the app-server', async () => {
-    const transport = new MockCodexAppServer({ 'turn/start': () => ({ turn: turn('turn-live', 'inProgress', []) }) });
+    const transport = new MockCodexAppServer({
+      'thread/list': () => threadList('first', 'thread-existing'),
+      'turn/start': () => ({ turn: turn('turn-live', 'inProgress', []) }),
+    });
     const settled: CodexRequestSettledInfo[] = [];
     const diagnostics: HarnessDiagnostic[] = [];
     const host = new CodexHost({
@@ -37,8 +55,9 @@ describe('CodexHost', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const events: CodexEvent[] = [];
-      host.onEvent((event) => events.push(event));
+      onTestFinished(host.onEvent(event => events.push(event)));
       await host.connect();
+      await host.selectConversation('thread-existing');
       events.length = 0;
       expect(diagnostics.some(record => record.stage === 'snapshot.cloned')).toBe(true);
       diagnostics.length = 0; settled.length = 0;
@@ -58,16 +77,17 @@ describe('CodexHost', () => {
 
       await expect(host.connect()).resolves.toMatchObject({ status: 'ready', error: null });
       expect(transport.start).toHaveBeenCalledTimes(2);
-      expect(requestsFor(transport, 'account/read')).toHaveLength(2);
-      expect(requestsFor(transport, 'thread/list')).toHaveLength(2);
-      expect(requestsFor(transport, 'thread/resume')).toHaveLength(2);
+      expect(transport.requests('account/read')).toHaveLength(2);
+      expect(transport.requests('thread/list')).toHaveLength(2);
+      expect(transport.requests('thread/resume').map(request => request.params.threadId))
+        .toStrictEqual(['first', 'thread-existing', 'thread-existing']);
       const stages = diagnostics.filter(record => record.layer === 'codex-sdk');
       expect(new Set(stages.map(record => record.stage)).size).toBeGreaterThan(1);
       for (const stage of stages) expect(stage).toMatchObject({
         threadId: 'thread-existing', stageMs: expect.any(Number), elapsedMs: expect.any(Number),
       });
       expect(settled).toContainEqual(expect.objectContaining({
-        id: (lastRequest(transport, 'thread/resume') as import('@korus-dev/codex-sdk').RpcRequest).id,
+        id: transport.lastRequest('thread/resume')?.id,
         method: 'thread/resume', outcome: 'ok', startedAt: expect.any(Number), durationMs: expect.any(Number),
       }));
       for (const record of settled) {
@@ -77,7 +97,7 @@ describe('CodexHost', () => {
       }
 
       await host.sendMessage('Message after reconnect');
-      expect(lastRequest(transport, 'turn/start')).toMatchObject({
+      expect(transport.lastRequest('turn/start')).toMatchObject({
         params: expect.objectContaining({ threadId: 'thread-existing' }),
       });
       expect(settled.some(record => record.method === 'turn/start')).toBe(true);
@@ -85,11 +105,29 @@ describe('CodexHost', () => {
     } finally { await host.close(); warning.mockRestore(); vi.unstubAllEnvs(); }
   });
 
+  it('ignores a disconnect queued by the client just before shutdown', async () => {
+    const transport = new MockCodexAppServer();
+    const client = new CodexAppServerClient(transport);
+    const subscribe = client.onDisconnect.bind(client);
+    client.onDisconnect = listener => subscribe(error => queueMicrotask(() => listener(error)));
+    const host = new CodexHost({ client });
+    try {
+      await host.connect();
+      transport.fail(new Error('late disconnect'));
+    } finally { await host.close(); }
+    expect(host.getSnapshot()).toMatchObject({ status: 'idle', error: null });
+  });
+
   it('publishes why pending UI work was resolved when the app-server disconnects', async () => {
-    const { host, transport } = createHarness();
+    const { host, transport } = connection();
     const events: CodexEvent[] = [];
-    host.onEvent((event) => events.push(event));
+    onTestFinished(host.onEvent(event => events.push(event)));
     await host.connect();
+    await host.conversation('background').load();
+    for (const threadId of ['thread-existing', 'background']) {
+      transport.emitNotification('turn/started', { threadId, turn: turn('turn-disconnect', 'inProgress', []) });
+      expect(host.getConversationSnapshot(threadId).busy).toBe(true);
+    }
 
     transport.emitServerRequest('disconnect-approval', 'item/commandExecution/requestApproval', { kind: 'command', startedAtMs: 1,
         threadId: 'thread-existing', turnId: 'turn-disconnect', itemId: 'command-disconnect',
@@ -112,6 +150,12 @@ describe('CodexHost', () => {
     events.length = 0;
 
     transport.fail(new Error('socket lost'));
+    for (const id of ['thread-existing', 'background']) {
+      expect(host.getConversationSnapshot(id)).toMatchObject({
+        busy: false, activeTurnId: null, historyLoading: false, error: 'socket lost', approvals: [], clientRequests: [],
+      });
+    }
+    expect(host.getSnapshot()).toMatchObject({ status: 'error', activeTurnId: null, approvals: [], clientRequests: [] });
 
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -127,41 +171,52 @@ describe('CodexHost', () => {
     ]));
   });
 
-  it('clears authenticated state when a restarted app-server reports a signed-out account', async () => {
-    let account: v2.Account | null = {
-      type: 'chatgpt', workspaceName: null, email: 'before@example.test', planType: 'pro',
-    };
-    const transport = new MockCodexAppServer({
+  it('clears the previous account before reconnecting signed out or as another user', async () => {
+    let account: v2.Account | null = { type: 'apiKey' };
+    const { host, transport } = connection({
       'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'thread/settings/update': () => ({}),
+      'turn/start': () => ({ turn: turn('in-flight', 'inProgress', []) }),
     });
-    const host = new CodexHost({ client: new CodexAppServerClient(transport) });
     await host.connect();
-    expect(host.getSnapshot().conversations).toHaveLength(1);
+    const previous = host.conversation('thread-existing');
+    await host.updateConversationSettings({ planMode: true });
+    await host.sendMessage('First');
+    await host.sendMessage('Queued');
+    expect(host.getSnapshot()).toMatchObject({ planMode: true, queuedPrompts: [{ text: 'Queued' }] });
+
+    transport.fail(new Error('restart'));
+    account = { type: 'chatgpt', workspaceName: null, email: 'next@example.test', planType: 'pro' };
+    await host.connect();
+    expect(host.conversation('thread-existing')).not.toBe(previous);
+    expect(host.getSnapshot()).toMatchObject({ authentication: { account: { email: account.email } }, queuedPrompts: [], planMode: false });
 
     transport.fail(new Error('restart'));
     account = null;
     await host.connect();
-
     expect(host.getSnapshot()).toMatchObject({
-      status: 'ready',
-      authentication: { account: null, requiresOpenaiAuth: true },
-      conversations: [],
-      activeConversationId: null,
-      messages: [],
-      models: [],
-      modelCatalogStatus: 'notLoaded',
-      plugins: [],
-      pluginCatalogStatus: 'notLoaded',
+      status: 'ready', authentication: { account: null, requiresOpenaiAuth: true },
+      conversations: [], activeConversationId: null, activeTurnId: null, turns: [], messages: [],
+      approvals: [], clientRequests: [], answeredClientRequestIds: [], queuedPrompts: [],
+      models: [], modelCatalogStatus: 'notLoaded', skills: [], skillCatalogStatus: 'notLoaded',
+      plugins: [], pluginCatalogStatus: 'notLoaded', approvalPresets: [], approvalPreset: null,
+      permissionProfiles: [], selectedModelId: null, selectedReasoningEffort: null, selectedServiceTier: null,
+      planMode: false, busy: false, historyLoading: false, error: null,
     });
-    expect(requestsFor(transport, 'thread/list')).toHaveLength(1);
+    expect(transport.requests('thread/list')).toHaveLength(2);
+    expect(transport.requests('model/list')).toHaveLength(2);
   });
 
   it('bootstraps Codex and exposes conversation summaries without protocol details', async () => {
-    const { host, transport } = createHarness();
+    const { host, transport } = connection({}, { cwd: '/tmp/project' });
     const listener = vi.fn();
-    host.onStateChange(listener);
+    onTestFinished(host.onStateChange(listener));
 
     const snapshot = await host.connect();
+    expect(transport.lastRequest('initialize')?.params).toStrictEqual({
+      clientInfo: { name: 'codex_app_sdk', title: 'Codex Host', version: '0.1.0' },
+      capabilities: { experimentalApi: true, requestAttestation: false },
+    });
 
     expect(snapshot).toMatchObject({
       status: 'ready',
@@ -185,8 +240,8 @@ describe('CodexHost', () => {
       'account/rateLimits/read', 'thread/list', 'configRequirements/read', 'thread/resume', 'thread/goal/get',
       'plugin/installed',
     ]);
-    expect(lastRequest(transport, 'account/read')).toMatchObject({ params: { refreshToken: false } });
-    expect(lastRequest(transport, 'thread/resume')).toMatchObject({
+    expect(transport.lastRequest('account/read')).toMatchObject({ params: { refreshToken: false } });
+    expect(transport.lastRequest('thread/resume')).toMatchObject({
       params: {
         threadId: 'thread-existing',
         excludeTurns: true,
@@ -198,67 +253,144 @@ describe('CodexHost', () => {
     expect(transport.start).toHaveBeenCalledOnce();
   });
 
-  it('enables supported SDK runtime features when the app-server advertises them as disabled', async () => {
-    const transport = new MockCodexAppServer({
-      'experimentalFeature/list': () => ({
-        data: [
-          {
-            name: 'compaction_image_budget',
-            stage: 'underDevelopment',
-            displayName: null,
-            description: null,
-            announcement: null,
-            enabled: false,
-            defaultEnabled: false,
-          },
-          {
-            name: 'default_mode_request_user_input',
-            stage: 'underDevelopment',
-            displayName: null,
-            description: null,
-            announcement: null,
-            enabled: false,
-            defaultEnabled: false,
-          },
-        ],
-        nextCursor: null,
-      }),
-      'experimentalFeature/enablement/set': () => ({
-        enablement: {
-          compaction_image_budget: true,
-          default_mode_request_user_input: true,
+  it.each([false, true])('handles an account update during startup (signed out: %s)', async signedOut => {
+    const listing = deferred<v2.ThreadListResponse>();
+    const started = deferred<void>();
+    let account: v2.Account | null = { type: 'apiKey' };
+    const { host, transport } = connection({
+      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'thread/list': () => { started.resolve(); return listing.promise; },
+    }, { autoSelectFirstConversation: false });
+    const notifications: CodexEvent[] = [];
+    onTestFinished(host.onEvent(event => {
+      if (event.type === 'authentication.changed' && event.origin === 'notification') notifications.push(event);
+    }));
+
+    const connecting = host.connect();
+    await started.promise;
+    if (signedOut) account = null;
+    transport.emitNotification('account/updated', { authMode: signedOut ? null : 'apikey', planType: null });
+    try {
+      await vi.waitFor(() => expect(notifications.at(-1)?.payload).toStrictEqual({
+        authentication: {
+          status: 'loaded', account, requiresOpenaiAuth: true, error: null,
+          login: { status: 'idle', loginId: null, authUrl: null, error: null },
         },
-      }),
+      }));
+    } finally {
+      listing.resolve(threadList('old'));
+      await connecting;
+    }
+
+    // The notification's account refresh can finish after connect() resolves.
+    await vi.waitFor(() => expect(host.getSnapshot().conversations.map(t => t.id)).toEqual(signedOut ? [] : ['old']));
+    expect(transport.requests('thread/list')).toHaveLength(1);
+    expect(transport.requests('thread/resume')).toHaveLength(0);
+  });
+
+  it('honors a second forced refresh without resuming an already loaded conversation', async () => {
+    const { host, transport } = connection({ 'account/logout': () => ({}) });
+    await host.connect();
+    // After logout the server still allows the same account, so both operations must refresh its catalogs.
+    await Promise.all([host.refreshAccount(), host.logout()]);
+    expect(transport.requests('model/list')).toHaveLength(3);
+    expect(transport.requests('thread/resume')).toHaveLength(1);
+    expect(transport.requests('skills/list')).toHaveLength(0);
+  });
+
+  it.each(['account update', 'logout'])('delays skill discovery until the %s catalogs are ready', async action => {
+    const pending = deferred<void>();
+    let refreshing = false;
+    const order: string[] = [];
+    const { host, transport } = connection({
+      'account/logout': () => ({}),
+      'account/read': async () => {
+        if (refreshing && action === 'account update') await pending.promise;
+        return {
+          workspaceRouting: null, requiresOpenaiAuth: true,
+          account: { type: 'chatgpt', workspaceName: null, email: 'test@example.test', planType: refreshing ? 'pro' : 'plus' },
+        };
+      },
+      'thread/list': async () => {
+        if (!refreshing) return threadList();
+        if (action === 'logout') await pending.promise;
+        return threadList('fresh');
+      },
+      'skills/list': () => { order.push('skills'); return { data: [] }; },
+    }, { autoSelectFirstConversation: false });
+    await host.connect();
+    onTestFinished(host.onEvent(event => {
+      if (event.type === 'conversation.summaryUpserted') order.push('summary');
+    }));
+
+    refreshing = true;
+    const refresh = action === 'logout' ? host.logout()
+      : transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: 'pro' });
+    const blockedRequest = action === 'logout' ? 'thread/list' : 'account/read';
+    await vi.waitFor(() => expect(transport.requests(blockedRequest)).toHaveLength(2));
+    const skills = host.listSkills();
+    pending.resolve();
+    await Promise.all([refresh, skills]);
+    expect(order).toEqual(['summary', 'skills']);
+  });
+
+  it('enables only supported disabled features across all discovery pages', async () => {
+    const feature = (name: string): v2.ExperimentalFeature => ({
+      name, stage: 'underDevelopment', displayName: null, description: null, announcement: null,
+      enabled: false, defaultEnabled: false,
     });
-    const host = new CodexHost({ client: new CodexAppServerClient(transport) });
+    const { host, transport } = connection({
+      'experimentalFeature/list': ({ cursor }) => cursor === null
+        ? { data: [feature('compaction_image_budget'), feature('unrelated')], nextCursor: 'page-2' }
+        : { data: [feature('default_mode_request_user_input')], nextCursor: null },
+      'experimentalFeature/enablement/set': ({ enablement }) => ({ enablement }),
+    });
 
     await host.connect();
-
-    expect(lastRequest(transport, 'experimentalFeature/enablement/set')).toMatchObject({
-      params: {
-        enablement: {
-          compaction_image_budget: true,
-          default_mode_request_user_input: true,
-        },
-      },
-    });
+    expect(transport.requests('experimentalFeature/list').map(request => request.params)).toStrictEqual([
+      { cursor: null, limit: 100, threadId: null }, { cursor: 'page-2', limit: 100, threadId: null },
+    ]);
+    expect(transport.requests('experimentalFeature/enablement/set').map(request => request.params)).toStrictEqual([
+      { enablement: { compaction_image_budget: true, default_mode_request_user_input: true } },
+    ]);
   });
 
   it('keeps older app-server releases usable when feature discovery is unavailable', async () => {
-    const transport = new MockCodexAppServer({
-      'experimentalFeature/list': () => Promise.reject(Object.assign(
-        new Error('Method not found'),
-        { code: -32601 },
-      )),
+    const { host, transport } = connection({
+      'experimentalFeature/list': () => { throw Object.assign(new Error('Method not found'), { code: -32601 }); },
     });
-    const host = new CodexHost({ client: new CodexAppServerClient(transport) });
-
     await expect(host.connect()).resolves.toMatchObject({ status: 'ready' });
-    expect(requestsFor(transport, 'experimentalFeature/enablement/set')).toHaveLength(0);
+    expect(transport.requests('experimentalFeature/enablement/set')).toHaveLength(0);
+  });
+
+  it.each(['transport', 'experimentalFeature/list', 'thread/list'])('can retry after a failure at %s', async stage => {
+    let fail = true;
+    const offline = Object.assign(new Error('offline'), { code: -32000 });
+    const { host, transport } = connection({
+      'experimentalFeature/list': () => {
+        if (fail && stage === 'experimentalFeature/list') throw offline;
+        return { data: [], nextCursor: null };
+      },
+      'thread/list': () => {
+        if (fail && stage === 'thread/list') throw offline;
+        return threadList('recovered');
+      },
+    });
+    if (stage === 'transport') transport.start.mockRejectedValueOnce(offline);
+    const statuses: string[] = [];
+    onTestFinished(host.onEvent(event => {
+      if (event.type === 'host.statusChanged' && event.origin === 'lifecycle') statuses.push(event.payload.status);
+    }));
+
+    await expect(host.connect()).rejects.toThrow('offline');
+    expect(host.getSnapshot()).toMatchObject({ status: 'error', error: 'offline' });
+    fail = false;
+    await expect(host.connect()).resolves.toMatchObject({ status: 'ready', error: null, activeConversationId: 'recovered' });
+    expect(statuses).toEqual(['connecting', 'error', 'connecting', 'ready']);
   });
 
   it('exposes the installed plugin catalog with canonical ids and renderer-safe presentation metadata', async () => {
-    const transport = new MockCodexAppServer({
+    const { host, transport } = connection({
       'thread/list': () => ({ readStates: null, backwardsCursor: null,
         data: [
           thread('thread-existing', false),
@@ -290,18 +422,14 @@ describe('CodexHost', () => {
         }],
         marketplaceLoadErrors: [],
       }),
-    });
-    const host = new CodexHost({
-      client: new CodexAppServerClient(transport),
-      cwd: '/tmp/project',
-    });
+    }, { cwd: '/tmp/project' });
     const events: CodexEvent[] = [];
-    host.onEvent((event) => events.push(event));
+    onTestFinished(host.onEvent(event => events.push(event)));
 
     await host.connect();
     await vi.waitFor(() => expect(host.getSnapshot().pluginCatalogStatus).toBe('loaded'));
 
-    expect(lastRequest(transport, 'plugin/installed')).toMatchObject({
+    expect(transport.lastRequest('plugin/installed')).toMatchObject({
       params: { cwds: ['/tmp/project', '/workspace/other'] },
     });
     expect(host.getSnapshot().plugins).toStrictEqual([
@@ -339,17 +467,16 @@ describe('CodexHost', () => {
 
   it('does not block ready state on a cold installed-plugin lookup', async () => {
     const pendingPlugins = deferred<v2.PluginInstalledResponse>();
-    const transport = new MockCodexAppServer({
+    const { host, transport } = connection({
       'plugin/installed': () => pendingPlugins.promise,
     });
-    const host = new CodexHost({ client: new CodexAppServerClient(transport) });
 
     await expect(host.connect()).resolves.toMatchObject({
       status: 'ready',
       pluginCatalogStatus: 'loading',
       plugins: [],
     });
-    expect(lastRequest(transport, 'plugin/installed')).toBeDefined();
+    expect(transport.lastRequest('plugin/installed')).toBeDefined();
 
     pendingPlugins.resolve({ marketplaces: [], marketplaceLoadErrors: [] });
     await vi.waitFor(() => expect(host.getSnapshot().pluginCatalogStatus).toBe('loaded'));
@@ -357,7 +484,7 @@ describe('CodexHost', () => {
 
   it('connects signed out and becomes fully usable after managed ChatGPT login completes', async () => {
     let account: v2.Account | null = null;
-    const transport = new MockCodexAppServer({
+    const { host, transport } = connection({
       'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
       'account/login/start': () => ({
         type: 'chatgpt',
@@ -368,7 +495,6 @@ describe('CodexHost', () => {
       'thread/settings/update': () => ({}),
       'turn/start': () => ({ turn: turn('turn-live', 'inProgress', []) }),
     });
-    const host = new CodexHost({ client: new CodexAppServerClient(transport) });
 
     await expect(host.connect()).resolves.toMatchObject({
       status: 'ready',
@@ -381,13 +507,13 @@ describe('CodexHost', () => {
       conversations: [],
       modelCatalogStatus: 'notLoaded',
     });
-    expect(requestsFor(transport, 'thread/list')).toHaveLength(0);
+    expect(transport.requests('thread/list')).toHaveLength(0);
 
     await expect(host.startChatGptLogin()).resolves.toStrictEqual({
       loginId: 'login-1',
       authUrl: 'https://auth.example.test/login',
     });
-    expect(lastRequest(transport, 'account/login/start')).toMatchObject({
+    expect(transport.lastRequest('account/login/start')).toMatchObject({
       params: { type: 'chatgpt' },
     });
     expect(host.getSnapshot().authentication.login).toMatchObject({
@@ -410,7 +536,7 @@ describe('CodexHost', () => {
 
     await host.createConversation();
     await host.sendMessage('Hello after login');
-    expect(lastRequest(transport, 'turn/start')).toMatchObject({
+    expect(transport.lastRequest('turn/start')).toMatchObject({
       params: expect.objectContaining({ threadId: 'thread-new' }),
     });
   });
@@ -423,7 +549,7 @@ describe('CodexHost', () => {
       environmentId: 'environment-1',
     };
     const requirements = configRequirements({ allowRemoteControl: true });
-    const transport = new MockCodexAppServer({
+    const { host, transport } = connection({
       'configRequirements/read': () => ({ supportsIndependentSpeedModes: null, requirements }),
       'remoteControl/status/read': () => status,
       'remoteControl/enable': () => ({ ...status, status: 'connecting' as const }),
@@ -441,8 +567,7 @@ describe('CodexHost', () => {
         nextCursor: null,
       }),
       'remoteControl/client/revoke': () => ({}),
-    });
-    const host = new CodexHost({ client: new CodexAppServerClient(transport), cwd: '/tmp/project' });
+    }, { cwd: '/tmp/project' });
     await host.connect();
     await vi.waitFor(() => expect(host.getSnapshot().pluginCatalogStatus).toBe('loaded'));
     const snapshotBeforeActions = host.getSnapshot();
@@ -462,13 +587,13 @@ describe('CodexHost', () => {
     await expect(host.readConfigRequirements()).resolves.toStrictEqual(requirements);
 
     expect(host.getSnapshot()).toStrictEqual(snapshotBeforeActions);
-    expect(lastRequest(transport, 'remoteControl/enable')).toMatchObject({ params: { ephemeral: true } });
-    expect(lastRequest(transport, 'remoteControl/pairing/start')).toMatchObject({ params: { manualCode: true } });
-    expect(lastRequest(transport, 'remoteControl/pairing/status')).toMatchObject({ params: { pairingCode: 'pairing-code' } });
-    expect(lastRequest(transport, 'remoteControl/client/list')).toMatchObject({
+    expect(transport.lastRequest('remoteControl/enable')).toMatchObject({ params: { ephemeral: true } });
+    expect(transport.lastRequest('remoteControl/pairing/start')).toMatchObject({ params: { manualCode: true } });
+    expect(transport.lastRequest('remoteControl/pairing/status')).toMatchObject({ params: { pairingCode: 'pairing-code' } });
+    expect(transport.lastRequest('remoteControl/client/list')).toMatchObject({
       params: { environmentId: 'environment-1', limit: 10, order: 'desc' },
     });
-    expect(lastRequest(transport, 'remoteControl/client/revoke')).toMatchObject({
+    expect(transport.lastRequest('remoteControl/client/revoke')).toMatchObject({
       params: { environmentId: 'environment-1', clientId: 'client-1' },
     });
   });

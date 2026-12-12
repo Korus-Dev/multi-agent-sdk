@@ -1,551 +1,171 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  CodexHostClientRequestsController,
-  type CodexHostClientRequestsDependencies,
-} from '../../src/providers/codex/host-client-requests-controller';
-import { createThreadRuntime, initialHostSnapshot } from '../../src/providers/codex/host-runtime';
+import { CodexHostClientRequestsController } from '../../src/providers/codex/host-client-requests-controller';
 import { initialAuthentication } from '../../src/providers/codex/host-authentication';
+import { createThreadRuntime, initialHostSnapshot } from '../../src/providers/codex/host-runtime';
+import { connectHost } from './helpers/host-fixture';
 
-describe('CodexHostClientRequestsController', () => {
-  it('rejects empty prompts and resolves normalized ask-user answers', async () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    expect(setup.controller.handleToolInputRequest(askRequest([]), responder as never)).toBe(false);
+const threadId = 'thread-existing';
+const question = { id: 'q', header: 'Question', question: 'Continue?', isOther: false, isSecret: false, options: null };
+const ask = { threadId, turnId: 'turn', itemId: 'ask', isBlocking: true, autoResolutionMs: null, questions: [question] };
+const form = {
+  threadId, turnId: null, serverName: 'calendar', mode: 'form', message: '',
+  requestedSchema: { type: 'object', properties: {} },
+  _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'list' },
+} as const;
 
-    expect(setup.controller.handleToolInputRequest(askRequest([{
-      id: 'target', header: 'Target', question: 'Which file?', isOther: true, isSecret: false,
-      options: [{ label: 'README.md', description: 'Read it' }],
-    }]), responder as never)).toBe(true);
-    expect(setup.controller.requestsForThread('thread-1')).toMatchObject([{
-      id: 'ask-1', kind: 'ask_user', payload: { request: { autoResolutionMs: 60_000 } },
-    }]);
-    await expect(setup.controller.respond('other', { id: 'ask-1' })).rejects.toThrow("belongs to conversation 'thread-1'");
-    await setup.controller.respond('thread-1', {
-      id: 'ask-1', payload: { answers: { target: { answers: ['README.md'] } } },
+describe('Codex client requests', () => {
+  it('declines unsupported forms and empty questions without creating work', async () => {
+    const { host, transport, events } = await connectHost();
+    transport.emitServerRequest('empty', 'item/tool/requestUserInput', { ...ask, questions: [] });
+    transport.emitServerRequest('url', 'mcpServer/elicitation/request', {
+      ...form, mode: 'url', url: 'https://example.test', elicitationId: 'url',
     });
-    expect(responder.resolve).toHaveBeenCalledWith({ answers: { target: { answers: ['README.md'] } } });
-    expect(setup.runtime.answeredClientRequestIds).toStrictEqual(['ask-1']);
-    expect(setup.controller.requestsForThread('thread-1')).toStrictEqual([]);
-  });
-
-  it('recognizes only Codex MCP approvals and validates decisions', async () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    expect(setup.controller.handleMcpElicitationRequest(mcpRequest({ mode: 'url' }), responder as never)).toBe(false);
-    expect(setup.controller.handleMcpElicitationRequest(mcpRequest(), responder as never)).toBe(true);
-    expect(setup.controller.requestsForThread('thread-1')).toMatchObject([{
-      id: 'mcp-1', kind: 'confirm_tool',
-      payload: { confirmation: { allowConversation: true, allowAlways: true, toolName: 'create_event' } },
-    }]);
-    const toolPart = setup.runtime.messages[0]?.parts[0];
-    expect(JSON.parse((toolPart as { statusText: string }).statusText).params).toMatchObject({
-      allowConversation: true,
-      allowAlways: true,
+    const invalid = [null, [], { codex_approval_kind: 'other' }];
+    invalid.forEach((_meta, id) => transport.emitServerRequest(id, 'mcpServer/elicitation/request', { ...form, _meta }));
+    await vi.waitFor(() => {
+      for (const id of ['empty', 'url', 0, 1, 2]) expect(transport.response(id)).toMatchObject({ error: { code: -32601 } });
     });
-    await expect(setup.controller.respond(undefined, {
-      id: 'mcp-1', payload: { decision: 'invalid' as never },
-    })).rejects.toThrow("Invalid tool confirmation decision 'invalid'");
-    await setup.controller.respond(undefined, { id: 'mcp-1', payload: { decision: 'always_allow' } });
-    expect(responder.resolve).toHaveBeenCalledWith({ action: 'accept', content: null, _meta: { persist: 'always' } });
+    expect(host.getSnapshot()).toMatchObject({ busy: false, clientRequests: [] });
+    expect(events.some(e => e.type === 'clientRequest.requested')).toBe(false);
   });
 
-  it('rejects cleared requests and records server-side resolution', () => {
-    const setup = clientRequests();
-    const rejected = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([{ id: 'q', header: 'Q', question: 'Q?' }]), rejected as never);
-    setup.controller.clearForThread('thread-1', 'closed', 'conversation_closed');
-    expect(rejected.reject).toHaveBeenCalledWith('closed');
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', expect.objectContaining({
-      type: 'clientRequest.resolved', payload: expect.objectContaining({ reason: 'conversation_closed' }),
-    }));
-
-    const resolved = { resolve: vi.fn(), reject: vi.fn() };
-    setup.runtime.activeTurnId = null;
-    setup.controller.handleToolInputRequest(askRequest([{ id: 'q', header: 'Q', question: 'Q?' }]), resolved as never);
-    setup.runtime.activeTurnId = null;
-    setup.controller.handleServerResolved('ask-1', 'thread-1');
-    expect(setup.runtime.answeredClientRequestIds).toStrictEqual(['ask-1']);
-    expect(setup.runtime.busy).toBe(false);
-  });
-
-  it('filters request collections by conversation and clears without resolving them', () => {
-    const setup = clientRequests();
-    const first = { resolve: vi.fn(), reject: vi.fn() };
-    const second = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([question()], { id: 'first' }), first as never);
-    setup.controller.handleToolInputRequest(askRequest([question()], {
-      id: 'second', threadId: 'thread-2', turnId: 'turn-2', itemId: 'item-2',
-    }), second as never);
-
-    expect(setup.controller.requestsForThread('thread-1').map(({ id }) => id)).toStrictEqual(['first']);
-    expect(setup.controller.requestsForThread('thread-2').map(({ id }) => id)).toStrictEqual(['second']);
-    expect(setup.controller.hasForThread('missing')).toBe(false);
-    expect(setup.controller.hasForThread('thread-2')).toBe(true);
-
-    setup.controller.clear();
-    expect(setup.controller.requestsForThread('thread-1')).toStrictEqual([]);
-    expect(setup.controller.requestsForThread('thread-2')).toStrictEqual([]);
-    expect(first.reject).not.toHaveBeenCalled();
-    expect(second.reject).not.toHaveBeenCalled();
-  });
-
-  it('rejects every pending request and leaves the collection empty', () => {
-    const setup = clientRequests();
-    const first = { resolve: vi.fn(), reject: vi.fn() };
-    const second = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([question()], { id: 'first' }), first as never);
-    setup.controller.handleToolInputRequest(askRequest([question()], { id: 'second' }), second as never);
-
-    setup.controller.rejectAll('host disconnected');
-
-    expect(first.reject).toHaveBeenCalledWith('host disconnected');
-    expect(second.reject).toHaveBeenCalledWith('host disconnected');
-    expect(setup.controller.hasForThread('thread-1')).toBe(false);
-  });
-
-  it('clears only the requested conversation and emits detached resolution payloads', () => {
-    const setup = clientRequests();
-    const first = { resolve: vi.fn(), reject: vi.fn() };
-    const second = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([question()], { id: 'first' }), first as never);
-    setup.controller.handleToolInputRequest(askRequest([question()], {
-      id: 'second', threadId: 'thread-2', turnId: 'turn-2', itemId: 'item-2',
-    }), second as never);
-    setup.host.emitEvent.mockClear();
-    setup.host.patchRuntime.mockClear();
-
-    setup.controller.clearForThread('thread-1', 'removed', 'conversation_removed');
-
-    expect(first.reject).toHaveBeenCalledWith('removed');
-    expect(second.reject).not.toHaveBeenCalled();
-    expect(setup.controller.hasForThread('thread-1')).toBe(false);
-    expect(setup.controller.requestsForThread('thread-2').map(({ id }) => id)).toStrictEqual(['second']);
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('thread-1', {});
-    expect(setup.host.emitEvent).toHaveBeenCalledExactlyOnceWith('notification', {
-      type: 'clientRequest.resolved',
-      conversationId: 'thread-1',
-      turnId: 'turn-1',
-      payload: {
-        request: expect.objectContaining({ id: 'first', kind: 'ask_user' }),
-        response: null,
-        reason: 'conversation_removed',
-      },
-    });
-  });
-
-  it('rejects unknown responses and applies ask-user defaults with exact state and events', async () => {
-    const setup = clientRequests();
-    await expect(setup.controller.respond(undefined, { id: 'missing' }))
-      .rejects.toThrow("Unknown client request 'missing'");
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([question({ options: undefined })], {
-      autoResolutionMs: null,
-    }), responder as never);
-    const request = setup.controller.requestsForThread('thread-1')[0];
+  it('detaches question options and resolves only on the owning thread', async () => {
+    const { host, transport, events } = await connectHost();
+    const option = { label: 'Yes', description: 'Continue' };
+    const questions = [{ ...question, options: [option] }];
+    transport.emitServerRequest(17, 'item/tool/requestUserInput', { ...ask, questions, autoResolutionMs: 60000 });
+    const [request] = host.getSnapshot().clientRequests;
     expect(request).toStrictEqual({
-      id: 'ask-1',
-      kind: 'ask_user',
-      conversationId: 'thread-1',
-      turnId: 'turn-1',
-      itemId: 'ask-item',
-      payload: {
-        request: {
-          itemId: 'ask-item',
-          delivery: 'tool',
-          blocking: true,
-          questions: [{
-            id: 'q', header: 'Question', question: 'Continue?', isOther: false,
-            isSecret: false, options: null,
-          }],
-        },
-      },
+      id: '17', kind: 'ask_user', conversationId: threadId, turnId: 'turn', itemId: 'ask',
+      payload: { request: { itemId: 'ask', delivery: 'tool', blocking: true, questions, autoResolutionMs: 60000 } },
     });
-    setup.runtime.activeTurnId = null;
-    setup.host.emitEvent.mockClear();
-    setup.host.emitConversationActivity.mockClear();
-    const response = { id: 'ask-1' };
-
-    await setup.controller.respond(undefined, response);
-
-    expect(responder.resolve).toHaveBeenCalledWith({ answers: {} });
-    expect(setup.runtime.answeredClientRequestIds).toStrictEqual(['ask-1']);
-    expect(setup.runtime.busy).toBe(false);
-    expect(setup.runtime.messages[0]?.parts).toContainEqual(expect.objectContaining({
-      type: 'tool', id: 'ask-item', output: { answers: {} },
-    }));
-    expect(setup.host.emitEvent).toHaveBeenCalledExactlyOnceWith('action', {
-      type: 'clientRequest.resolved',
-      conversationId: 'thread-1',
-      turnId: 'turn-1',
-      payload: { request, response, reason: 'host' },
-    });
-    expect(setup.host.emitConversationActivity).toHaveBeenCalledExactlyOnceWith('thread-1', 'action');
-  });
-
-  it('ignores confirmation-only decision fields on ask-user responses', async () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([question()]), responder as never);
-
-    await setup.controller.respond(undefined, {
-      id: 'ask-1', payload: { decision: 'not-for-ask-user' as never },
-    });
-
-    expect(responder.resolve).toHaveBeenCalledWith({ answers: {} });
-  });
-
-  it('maps every MCP decision, including omitted responses, through one contract', async () => {
-    const cases = [
-      ['allow', { action: 'accept', content: null, _meta: null }],
-      ['allow_conversation', { action: 'accept', content: null, _meta: { persist: 'session' } }],
-      ['always_allow', { action: 'accept', content: null, _meta: { persist: 'always' } }],
-      ['deny', { action: 'decline', content: null, _meta: null }],
-      [undefined, { action: 'decline', content: null, _meta: null }],
-    ] as const;
-
-    for (const [decision, expected] of cases) {
-      const setup = clientRequests();
-      const responder = { resolve: vi.fn(), reject: vi.fn() };
-      setup.controller.handleMcpElicitationRequest(mcpRequest(), responder as never);
-      setup.runtime.activeTurnId = null;
-
-      await setup.controller.respond('thread-1', {
-        id: 'mcp-1',
-        ...(decision ? { payload: { decision } } : {}),
-      });
-
-      expect(responder.resolve).toHaveBeenCalledWith(expected);
-      if (decision) {
-        expect(setup.runtime.messages[0]?.parts).toContainEqual(expect.objectContaining({
-          type: 'tool', id: 'approval-mcp-1', output: { decision },
-        }));
-      }
-      expect(setup.host.emitConversationActivity).toHaveBeenCalledWith('thread-1', 'action');
-    }
-  });
-
-  it('records server resolution on the owning conversation but clears waiting state for the reported thread', () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([question()], {
-      id: 'owned', threadId: 'thread-2', turnId: 'turn-2', itemId: 'item-2',
-    }), responder as never);
-    setup.runtimeFor('thread-2').activeTurnId = null;
-    setup.runtimeFor('thread-3').busy = true;
-    setup.host.emitEvent.mockClear();
-
-    setup.controller.handleServerResolved('owned', 'thread-3');
-
-    expect(setup.runtimeFor('thread-2').answeredClientRequestIds).toStrictEqual(['owned']);
-    expect(setup.runtimeFor('thread-3').busy).toBe(false);
-    expect(setup.host.emitEvent).toHaveBeenCalledExactlyOnceWith('notification', {
-      type: 'clientRequest.resolved',
-      conversationId: 'thread-2',
-      turnId: 'turn-2',
-      payload: {
-        request: expect.objectContaining({ id: 'owned' }), response: null, reason: 'server',
-      },
-    });
-
-    setup.host.emitEvent.mockClear();
-    setup.runtime.busy = true;
-    setup.controller.handleServerResolved('unknown', 'thread-1');
-    expect(setup.runtime.busy).toBe(false);
-    expect(setup.host.emitEvent).not.toHaveBeenCalled();
-  });
-
-  it('clears busy only when no turn, approval, or client request is pending', () => {
-    const setup = clientRequests();
-    const cases = [
-      { turnStartPending: true, activeTurnId: null, approval: false },
-      { turnStartPending: false, activeTurnId: 'turn-1', approval: false },
-      { turnStartPending: false, activeTurnId: null, approval: true },
-    ] as const;
-    for (const entry of cases) {
-      setup.runtime.busy = true;
-      setup.runtime.turnStartPending = entry.turnStartPending;
-      setup.runtime.activeTurnId = entry.activeTurnId;
-      setup.host.hasPendingApproval.mockReturnValue(entry.approval);
-      setup.controller.maybeClearWaitingBusy('thread-1');
-      expect(setup.runtime.busy).toBe(true);
-    }
-
-    setup.runtime.turnStartPending = false;
-    setup.runtime.activeTurnId = null;
-    setup.host.hasPendingApproval.mockReturnValue(false);
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    setup.controller.handleToolInputRequest(askRequest([question()]), responder as never);
-    setup.runtime.activeTurnId = null;
-    setup.controller.maybeClearWaitingBusy('thread-1');
-    expect(setup.runtime.busy).toBe(true);
-    setup.controller.clear();
-    setup.controller.maybeClearWaitingBusy('thread-1');
-    expect(setup.runtime.busy).toBe(false);
-  });
-
-  it('publishes exact ask-user tool and request events with cloned option data', () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    const options = [{ label: 'Yes', description: 'Continue' }];
-    const request = askRequest([question({ options })], { id: 17 });
-    setup.runtime.messages = [{
-      id: 'assistant-turn-1', role: 'assistant', status: 'streaming',
-      metadata: { conversationId: 'thread-1', turnId: 'turn-1' },
-      parts: [
-        { type: 'text', text: 'same item id, wrong part type', itemId: 'ask-item' },
-        { type: 'tool', id: 'other-item', kind: 'generic', title: 'other', status: 'running' },
-      ],
-    }];
-
-    expect(setup.controller.handleToolInputRequest(request, responder as never)).toBe(true);
-
-    options[0]!.label = 'mutated';
-    const pending = setup.controller.requestsForThread('thread-1')[0];
-    expect(pending?.id).toBe('17');
-    expect(pending?.payload).toMatchObject({ request: { questions: [{ options: [{ label: 'Yes' }] }] } });
-    const toolPart = setup.runtime.messages[0]?.parts.find((part) => part.type === 'tool' && part.id === 'ask-item');
-    expect(toolPart).toMatchObject({
-      type: 'tool', id: 'ask-item', kind: 'generic', title: 'ask_user_question', status: 'running',
-      input: [expect.objectContaining({ question: 'Continue?' })],
-      metadata: { requestId: '17', question: 'Continue?' },
-    });
-    expect(JSON.parse((toolPart as { statusText: string }).statusText)).toStrictEqual({
-      source: 'codex', action: 'ask_user_question', phase: 'running',
-      params: {
-        requestId: '17',
-        questions: (pending?.payload as unknown as { request: { questions: readonly unknown[] } }).request.questions,
-      },
-    });
-    expect(setup.host.emitEvent.mock.calls).toStrictEqual([
-      ['notification', {
-        type: 'tool.started', conversationId: 'thread-1', turnId: 'turn-1',
-        payload: { messageId: setup.runtime.messages[0]?.id, toolPart },
-      }],
-      ['notification', {
-        type: 'clientRequest.requested', conversationId: 'thread-1', turnId: 'turn-1',
-        payload: { request: pending },
-      }],
+    expect(events.filter(e => e.type === 'tool.started' || e.type === 'clientRequest.requested')).toMatchObject([
+      { type: 'tool.started', turnId: 'turn', origin: 'notification', payload: { toolPart: {
+        id: 'ask', kind: 'generic', title: 'ask_user_question', status: 'running', input: questions,
+        metadata: { requestId: '17', question: question.question },
+        statusText: JSON.stringify({ source: 'codex', action: 'ask_user_question', phase: 'running', params: { requestId: '17', questions } }),
+      } } },
+      { type: 'clientRequest.requested', turnId: 'turn', origin: 'notification', payload: { request } },
     ]);
-    expect(setup.host.emitConversationActivity).toHaveBeenCalledWith('thread-1', 'notification');
-    expect(setup.host.markRuntimeTurnActive).toHaveBeenCalledExactlyOnceWith(setup.runtime, 'turn-1');
+    option.label = 'Changed';
+    expect(host.getSnapshot().clientRequests).toStrictEqual([request]);
+    await expect(host.conversation('other').respondToClientRequest({ id: '17' })).rejects.toThrow();
+    expect(transport.response(17)).toBeUndefined();
+
+    // A confirmation decision is irrelevant to an ask-user response.
+    const response = { id: '17', payload: { decision: 'irrelevant' as never } };
+    await host.respondToClientRequest(response);
+    response.id = 'changed';
+    expect(transport.response(17)).toStrictEqual({ id: 17, result: { answers: {} } });
+    expect(host.getSnapshot()).toMatchObject({ answeredClientRequestIds: ['17'], clientRequests: [], busy: true });
+    expect(host.getSnapshot().messages.flatMap(m => m.parts)).toContainEqual(expect.objectContaining({
+      id: 'ask', output: { answers: {} },
+    }));
+    expect(events.filter(e => e.type === 'clientRequest.resolved')).toMatchObject([{
+      origin: 'action', conversationId: threadId, turnId: 'turn',
+      payload: { request, response: { id: '17', payload: { decision: 'irrelevant' } }, reason: 'host' },
+    }]);
+    await expect(host.respondToClientRequest({ id: '17' })).rejects.toThrow();
   });
 
-  it('still publishes an ask-user request when its tool message cannot be located', () => {
-    const setup = clientRequests({ hideToolMessages: true });
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-
-    setup.controller.handleToolInputRequest(askRequest([question()]), responder as never);
-
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(1);
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', expect.objectContaining({
-      type: 'clientRequest.requested',
+  it.each([
+    ['allow', 'accept', null],
+    ['allow_conversation', 'accept', { persist: 'session' }],
+    ['always_allow', 'accept', { persist: 'always' }],
+    ['deny', 'decline', null],
+    [undefined, 'decline', null],
+  ] as const)('maps an MCP decision of %s to its wire result and tool output', async (decision, action, _meta) => {
+    const { host, transport } = await connectHost();
+    transport.emitServerRequest('mcp', 'mcpServer/elicitation/request', {
+      ...form, _meta: { ...form._meta, persist: ['session', 'always'] },
+    });
+    await host.respondToClientRequest({ id: 'mcp', ...(decision && { payload: { decision } }) });
+    expect(transport.response('mcp')).toStrictEqual({ id: 'mcp', result: { action, content: null, _meta } });
+    expect(host.getSnapshot().messages.flatMap(m => m.parts)).toContainEqual(expect.objectContaining({
+      id: 'approval-mcp', output: { decision: decision ?? 'deny' },
     }));
   });
 
-  it('rejects non-approval MCP forms without creating state', () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    const invalid = [
-      mcpRequest({ mode: 'url' }),
-      mcpRequest({ _meta: null }),
-      mcpRequest({ _meta: [] }),
-      mcpRequest({ _meta: { codex_approval_kind: 'other' } }),
-    ];
-
-    expect(invalid.map((request) => (
-      setup.controller.handleMcpElicitationRequest(request, responder as never)
-    ))).toStrictEqual([false, false, false, false]);
-    expect(setup.controller.requestsForThread('thread-1')).toStrictEqual([]);
-    expect(setup.host.patchRuntime).not.toHaveBeenCalled();
-    expect(setup.host.emitEvent).not.toHaveBeenCalled();
-  });
-
-  it('uses MCP metadata fallbacks and a synthetic display turn when no turn is active', () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    const request = {
-      ...(mcpRequest({
-        message: '   ',
-        _meta: {
-          codex_approval_kind: 'mcp_tool_call', tool_name: ' ', tool_title: ' Search ',
-          connector_name: 42, tool_params: { query: 'docs' }, persist: 'session',
-        },
-      }) as unknown as Record<string, unknown>),
-      id: 42,
-    } as never;
-
-    setup.controller.handleMcpElicitationRequest(request, responder as never);
-
-    const pending = setup.controller.requestsForThread('thread-1')[0];
-    expect(pending).toStrictEqual({
-      id: '42', kind: 'confirm_tool', conversationId: 'thread-1', turnId: null,
-      itemId: 'approval-42',
+  it('keeps simultaneous confirmations pending independently and supplies missing tool metadata', async () => {
+    const { host, transport, events } = await connectHost();
+    transport.emitServerRequest(42, 'mcpServer/elicitation/request', {
+      ...form, message: '  ', _meta: { ...form._meta, tool_name: ' ', tool_title: ' Search ',
+        connector_name: 42, tool_params: { query: 'docs' }, persist: 'session' },
+    });
+    transport.emitServerRequest('next', 'mcpServer/elicitation/request', form);
+    const [request] = host.getSnapshot().clientRequests;
+    expect(request).toStrictEqual({
+      id: '42', kind: 'confirm_tool', conversationId: threadId, turnId: null, itemId: 'approval-42',
       payload: { confirmation: {
-        argumentsPreview: '{\n  "query": "docs"\n}',
-        integrationId: 'calendar', integrationName: 'calendar',
+        argumentsPreview: '{\n  "query": "docs"\n}', integrationId: 'calendar', integrationName: 'calendar',
         summary: 'Allow calendar to run Search?', toolName: 'Search', allowConversation: true,
       } },
     });
-    const toolPart = setup.runtime.messages[0]?.parts[0];
-    expect(setup.runtime.messages[0]?.metadata?.turnId).toBe('client-request-42');
-    expect(setup.runtime.busy).toBe(true);
-    expect(toolPart).toMatchObject({
-      type: 'tool', id: 'approval-42', kind: 'mcp', title: 'calendar.Search',
-      input: { query: 'docs' },
-      metadata: { requestId: '42', confirmationRequestId: '42', server: 'calendar', tool: 'Search' },
+    expect(events.find(e => e.type === 'tool.started')).toMatchObject({
+      turnId: 'client-request-42', payload: { toolPart: {
+        id: 'approval-42', title: 'calendar.Search', input: { query: 'docs' },
+        metadata: { requestId: '42', confirmationRequestId: '42', server: 'calendar', tool: 'Search' },
+      } },
     });
-    expect(JSON.parse((toolPart as { statusText: string }).statusText)).toStrictEqual({
-      source: 'mcp', action: 'confirm_tool', phase: 'running',
-      params: {
-        requestId: '42', confirmationSummary: 'Allow calendar to run Search?',
-        argumentsPreview: '{\n  "query": "docs"\n}', allowConversation: true, allowAlways: false,
+    await expect(host.respondToClientRequest({ id: '42', payload: { decision: 'invalid' as never } })).rejects.toThrow();
+    await host.respondToClientRequest({ id: '42' });
+    expect(host.getSnapshot()).toMatchObject({ busy: true, activeTurnId: null, clientRequests: [{ id: 'next' }] });
+    transport.emitNotification('serverRequest/resolved', { requestId: 'next', threadId });
+    expect(host.getSnapshot()).toMatchObject({ busy: false, clientRequests: [], answeredClientRequestIds: ['42', 'next'] });
+    expect(events.filter(e => e.type === 'clientRequest.resolved').at(-1)).toMatchObject({
+      origin: 'notification', conversationId: threadId, payload: { request: { id: 'next' }, response: null, reason: 'server' },
+    });
+  });
+
+  it('activates an explicit turn and attaches a turnless confirmation to its pending MCP tool', async () => {
+    const { host, transport, events } = await connectHost();
+    transport.emitServerRequest('first', 'mcpServer/elicitation/request', {
+      ...form, turnId: 'live', _meta: { codex_approval_kind: 'mcp_tool_call' },
+    });
+    expect(host.getSnapshot().activeTurnId).toBe('live');
+    expect(events.find(e => e.type === 'clientRequest.requested')).toMatchObject({
+      conversationId: threadId, turnId: 'live', payload: { request: { payload: {
+        confirmation: { toolName: 'tool', summary: 'Allow calendar to run tool?' },
+      } } },
+    });
+    transport.emitNotification('item/started', {
+      threadId, turnId: 'live', startedAtMs: 1, item: {
+        type: 'mcpToolCall', id: 'existing', server: 'calendar', tool: 'list', status: 'inProgress',
+        arguments: {}, appContext: null, pluginId: 'plugin', result: null, error: null, durationMs: null,
+        mcpAppUi: null, readOnlyHint: null,
       },
     });
-    expect(setup.host.markRuntimeTurnActive).not.toHaveBeenCalled();
-    expect(setup.host.emitEvent.mock.calls[0]).toStrictEqual(['notification', {
-      type: 'tool.started', conversationId: 'thread-1', turnId: 'client-request-42',
-      payload: { messageId: setup.runtime.messages[0]?.id, toolPart },
-    }]);
-    expect(setup.host.emitEvent.mock.calls[1]).toStrictEqual(['notification', {
-      type: 'clientRequest.requested', conversationId: 'thread-1',
-      payload: { request: pending },
-    }]);
-    expect(setup.host.emitConversationActivity).toHaveBeenCalledExactlyOnceWith('thread-1', 'notification');
-  });
-
-  it('reuses a pending MCP tool and active display turn while preserving metadata', () => {
-    const setup = clientRequests();
-    setup.runtime.activeTurnId = 'active-turn';
-    setup.runtime.messages = [{
-      id: 'assistant-active', role: 'assistant', status: 'streaming',
-      metadata: { conversationId: 'thread-1', turnId: 'active-turn' },
-      parts: [{
-        type: 'tool', id: 'existing-tool', kind: 'mcp', title: 'calendar.create_event',
-        status: 'running', metadata: { server: 'calendar', tool: 'create_event', retained: true },
-      }],
-    }];
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-
-    setup.controller.handleMcpElicitationRequest(mcpRequest({ message: ' Confirm this ' }), responder as never);
-
-    const pending = setup.controller.requestsForThread('thread-1')[0];
-    expect(pending).toMatchObject({ itemId: 'existing-tool', payload: { confirmation: { summary: 'Confirm this' } } });
-    expect(setup.runtime.messages[0]?.parts[0]).toMatchObject({
-      id: 'existing-tool', metadata: { retained: true, requestId: 'mcp-1' },
+    transport.emitServerRequest('again', 'mcpServer/elicitation/request', { ...form, message: ' Confirm this ' });
+    expect(host.getSnapshot().clientRequests.at(-1)).toMatchObject({
+      itemId: 'existing', payload: { confirmation: { summary: 'Confirm this' } },
     });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', expect.objectContaining({
-      type: 'tool.started', conversationId: 'thread-1', turnId: 'active-turn',
-    }));
-    const started = setup.host.emitEvent.mock.calls.find(([, event]) => event.type === 'tool.started')?.[1];
-    expect(started?.payload).toMatchObject({ toolPart: { metadata: { retained: true, requestId: 'mcp-1' } } });
-  });
-
-  it('activates an explicit MCP turn, uses the generic tool fallback, and includes the turn in events', () => {
-    const setup = clientRequests();
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-    const request = mcpRequest({
-      turnId: 'explicit-turn',
-      _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: null, persist: [] },
+    expect(events.filter(e => e.type === 'tool.started').at(-1)).toMatchObject({
+      turnId: 'live', payload: { toolPart: { id: 'existing', metadata: { pluginId: 'plugin', requestId: 'again' } } },
     });
-
-    setup.controller.handleMcpElicitationRequest(request, responder as never);
-
-    expect(setup.host.markRuntimeTurnActive).toHaveBeenCalledExactlyOnceWith(setup.runtime, 'explicit-turn');
-    expect(setup.controller.requestsForThread('thread-1')[0]).toMatchObject({
-      turnId: 'explicit-turn',
-      payload: { confirmation: { toolName: 'tool', summary: 'Allow calendar to run tool?' } },
-    });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', {
-      type: 'clientRequest.requested', conversationId: 'thread-1', turnId: 'explicit-turn',
-      payload: { request: setup.controller.requestsForThread('thread-1')[0] },
-    });
-  });
-
-  it('publishes an MCP request without a tool event when its message cannot be located', () => {
-    const setup = clientRequests({ hideToolMessages: true });
-    const responder = { resolve: vi.fn(), reject: vi.fn() };
-
-    setup.controller.handleMcpElicitationRequest(mcpRequest(), responder as never);
-
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(1);
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', expect.objectContaining({
-      type: 'clientRequest.requested',
-    }));
   });
 });
 
-function clientRequests(options: { hideToolMessages?: boolean } = {}) {
-  const runtime = createThreadRuntime('thread-1', initialHostSnapshot(initialAuthentication()));
-  const runtimes = new Map([['thread-1', runtime]]);
-  const runtimeFor = (threadId: string) => {
-    let target = runtimes.get(threadId);
-    if (!target) {
-      target = createThreadRuntime(threadId, initialHostSnapshot(initialAuthentication()));
-      runtimes.set(threadId, target);
-    }
-    return target;
-  };
-  const host: CodexHostClientRequestsDependencies = {
-    activeConversationId: () => 'thread-1',
-    answerAsyncQuestion: vi.fn(async () => undefined),
-    emitConversationActivity: vi.fn(),
-    emitEvent: vi.fn(),
-    hasPendingApproval: vi.fn(() => false),
-    markRuntimeTurnActive: vi.fn((target, turnId) => {
-      target.activeTurnId = turnId;
-      target.busy = true;
-    }),
-    messageContainingTool: (threadId, turnId, itemId) => options.hideToolMessages ? null : runtimeFor(threadId).messages.find((message) => (
-      message.metadata?.turnId === turnId
-      && message.parts.some((part) => part.type === 'tool' && part.id === itemId)
-    )) ?? null,
-    patchRuntime: vi.fn((threadId, patch) => Object.assign(runtimeFor(threadId), patch)),
-    requireRuntime: runtimeFor,
-  };
-  return {
-    controller: new CodexHostClientRequestsController(host),
-    host: host as typeof host & {
-      emitConversationActivity: ReturnType<typeof vi.fn>;
-      emitEvent: ReturnType<typeof vi.fn>;
-      hasPendingApproval: ReturnType<typeof vi.fn>;
-      patchRuntime: ReturnType<typeof vi.fn>;
-    },
-    runtime,
-    runtimeFor,
-  };
-}
-
-function askRequest(questions: unknown[], overrides: Record<string, unknown> = {}) {
-  const { id = 'ask-1', ...params } = overrides;
-  return {
-    id, method: 'item/tool/requestUserInput',
-    params: {
-      threadId: 'thread-1', turnId: 'turn-1', itemId: 'ask-item', autoResolutionMs: 60_000,
-      isBlocking: true, questions,
-      ...params,
-    },
-  } as never;
-}
-
-function question(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'q', header: 'Question', question: 'Continue?', isOther: false, isSecret: false,
-    options: [{ label: 'Yes', description: 'Continue' }],
-    ...overrides,
-  };
-}
-
-function mcpRequest(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'mcp-1', method: 'mcpServer/elicitation/request',
-    params: {
-      threadId: 'thread-1', turnId: null, serverName: 'calendar', mode: 'form',
-      message: '', requestedSchema: { type: 'object', properties: {} },
-      _meta: {
-        codex_approval_kind: 'mcp_tool_call', tool_name: 'create_event', connector_name: 'Calendar',
-        tool_params: { title: 'Planning' }, persist: ['session', 'always'],
-      },
-      ...overrides,
-    },
-  } as never;
-}
+// Missing tool projections and cross-thread server notices need independently controlled runtimes.
+it('keeps requests available without a tool message and clears only the reported idle thread', () => {
+  const state = initialHostSnapshot(initialAuthentication());
+  const owner = createThreadRuntime(threadId, state);
+  const reported = createThreadRuntime('reported', state, { busy: true, turnStartPending: true });
+  const runtime = (id: string) => id === threadId ? owner : reported;
+  const emitted: string[] = [];
+  const requests = new CodexHostClientRequestsController({
+    activeConversationId: () => threadId, answerAsyncQuestion: vi.fn(), emitConversationActivity: vi.fn(),
+    emitEvent: (_, event) => emitted.push(event.type), hasPendingApproval: () => false,
+    markRuntimeTurnActive: vi.fn(), messageContainingTool: () => null,
+    patchRuntime: (id, patch) => Object.assign(runtime(id), patch), requireRuntime: runtime,
+  });
+  const responder = { resolve: vi.fn(), reject: vi.fn(), responded: false };
+  requests.handleToolInputRequest({ id: 'ask', method: 'item/tool/requestUserInput', params: ask }, responder);
+  requests.handleMcpElicitationRequest({ id: 'mcp', method: 'mcpServer/elicitation/request', params: form }, responder);
+  expect(emitted).toEqual(['clientRequest.requested', 'clientRequest.requested']);
+  requests.handleServerResolved('ask', 'reported');
+  expect(reported.busy).toBe(true);
+  reported.turnStartPending = false;
+  requests.handleServerResolved('mcp', 'reported');
+  expect(owner.answeredClientRequestIds).toEqual(['ask', 'mcp']);
+  expect(reported.busy).toBe(false);
+});

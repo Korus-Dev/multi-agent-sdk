@@ -16,16 +16,46 @@ describe('CodexHost', () => {
     });
     const host = new CodexHost({ client: new CodexAppServerClient(transport) });
 
-    await host.clearGoal();
+    try {
+      await host.clearGoal();
+      expect(transport.lastRequest('thread/goal/clear')?.params).toStrictEqual({ threadId: 'thread-existing' });
+      expect(host.getSnapshot()).toMatchObject({ activeConversationId: 'thread-existing', goal: null });
+    } finally { await host.close(); }
+  });
 
-    expect(lastRequest(transport, 'initialize')).toBeDefined();
-    expect(lastRequest(transport, 'thread/goal/clear')).toMatchObject({
-      params: { threadId: 'thread-existing' },
+  it('publishes only changed goals for the active thread and clears once', async () => {
+    const goal = testGoal({ objective: 'Ship', tokenBudget: 800, tokensUsed: 42 });
+    const transport = new MockCodexAppServer({
+      'thread/goal/set': ({ objective }) => ({ goal: objective === 'Ship' ? goal : testGoal({ threadId: 'other' }) }),
+      'thread/goal/clear': () => ({ cleared: true }),
     });
-    expect(host.getSnapshot()).toMatchObject({
-      activeConversationId: 'thread-existing', goal: null,
+    const host = new CodexHost({ client: new CodexAppServerClient(transport) });
+    const changes: Extract<CodexEvent, { type: 'conversation.goalChanged' }>[] = [];
+    const unsubscribe = host.onEvent(event => {
+      if (event.type === 'conversation.goalChanged') changes.push(event);
     });
-    await host.close();
+    try {
+      await host.setGoal('  Ship  ', 800);
+      expect(transport.lastRequest('thread/goal/set')?.params).toStrictEqual({
+        threadId: goal.threadId, objective: 'Ship', status: 'active', tokenBudget: 800,
+      });
+      expect(host.getSnapshot().goal).toStrictEqual(goal);
+      await host.setGoal('Ship');
+      expect(transport.lastRequest('thread/goal/set')?.params).toStrictEqual({
+        threadId: goal.threadId, objective: 'Ship', status: 'active',
+      });
+      await expect(host.setGoal('Next')).rejects.toThrow();
+      expect(transport.lastRequest('thread/goal/set')?.params.objective).toBe('Next');
+      expect(host.getSnapshot().goal).toStrictEqual(goal);
+      await host.clearGoal();
+      await host.clearGoal();
+
+      const scope = { conversationId: goal.threadId, origin: 'action' };
+      expect(changes).toMatchObject([{ ...scope, payload: { goal } }, { ...scope, payload: { goal: null } }]);
+      goal.tokensUsed++;
+      expect(changes[0]?.payload.goal?.tokensUsed).toBe(42);
+      expect(host.getSnapshot().goal).toBeNull();
+    } finally { unsubscribe(); await host.close(); }
   });
 
   it('creates conversations with app-server-backed permission defaults and interrupts active turns', async () => {

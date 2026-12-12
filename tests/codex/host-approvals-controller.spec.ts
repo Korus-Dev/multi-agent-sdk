@@ -1,314 +1,120 @@
-import { describe, expect, it, vi } from 'vitest';
-import { CodexAppServerClient, type ServerRequest } from '@korus-dev/codex-sdk';
-import type { CodexSnapshot } from '../../src/internal';
-import {
-  CodexHostApprovalsController,
-  type CodexHostApprovalsDependencies,
-} from '../../src/providers/codex/host-approvals-controller';
-import { createThreadRuntime, initialHostSnapshot } from '../../src/providers/codex/host-runtime';
-import { initialAuthentication } from '../../src/providers/codex/host-authentication';
-import { MockCodexAppServer } from './helpers/host-fixture';
+import { describe, expect, it } from 'vitest';
+import { connectHost, MockCodexAppServer } from './helpers/host-fixture';
 
-describe('CodexHostApprovalsController', () => {
-  it('surfaces, validates, and resolves an app-server approval', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('approval-1'));
-    await vi.waitFor(() => expect(setup.controller.approvalsForThread('thread-1')).toHaveLength(1));
-    expect(setup.runtime.busy).toBe(true);
-    expect(setup.host.patchConversationStatus).toHaveBeenCalledWith('thread-1', 'active');
+const threadId = 'thread-existing';
 
-    await expect(setup.controller.resolve('other', 'approval-1', 'approve', 'once'))
-      .rejects.toThrow("belongs to conversation 'thread-1'");
-    await expect(setup.controller.resolve(undefined, 'approval-1', 'approve', 'session'))
-      .rejects.toThrow("approve:session' is not available");
-    const approval = setup.controller.approvalsForThread('thread-1')[0];
-    setup.host.emitEvent.mockClear();
-    await setup.controller.resolve(undefined, 'approval-1', 'approve', 'once');
-    expect(setup.transport.sent).toContainEqual(expect.objectContaining({
-      id: 'approval-1', result: { decision: 'accept' },
-    }));
-    expect(setup.controller.approvalsForThread('thread-1')).toStrictEqual([]);
-    expect(setup.host.emitEvent).toHaveBeenCalledExactlyOnceWith('action', {
-      type: 'approval.resolved', conversationId: 'thread-1', turnId: 'turn-1',
-      payload: { approval, decision: 'approve', scope: 'once', reason: 'host' },
-    });
-    setup.controller.close();
+function command(transport: MockCodexAppServer, id: string, conversationId = threadId) {
+  transport.emitServerRequest(id, 'item/commandExecution/requestApproval', {
+    kind: 'command', threadId: conversationId, turnId: 'turn', itemId: id, startedAtMs: 1,
+    command: 'npm test', cwd: '/tmp/project', reason: null, environmentId: null,
+    availableDecisions: ['accept', 'decline'],
   });
+}
 
-  it('denies approvals when a conversation closes and observes server resolution', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('approval-close'));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-    setup.controller.clearForThread('thread-1', 'conversation_closed');
-    expect(setup.transport.sent).toContainEqual(expect.objectContaining({
-      id: 'approval-close', result: { decision: 'decline' },
-    }));
-
-    setup.transport.emitServerRequestFrame(commandApproval('approval-server'));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-    setup.controller.handleServerResolved('approval-server');
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', expect.objectContaining({
-      type: 'approval.resolved', payload: expect.objectContaining({ reason: 'server' }),
-    }));
-    setup.controller.close();
+function ask(transport: MockCodexAppServer, threadId: string) {
+  transport.emitServerRequest('ask-' + threadId, 'item/tool/requestUserInput', {
+    threadId, turnId: 'turn', itemId: 'ask', autoResolutionMs: null, isBlocking: true,
+    questions: [{ id: 'q', question: 'Continue?', header: 'Next', isOther: false, isSecret: false, options: null }],
   });
+}
 
-  it('filters approvals by conversation and denies all pending requests', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('first'));
-    setup.transport.emitServerRequestFrame(commandApproval('second', { threadId: 'thread-2', itemId: 'command-2' }));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-2')).toBe(true));
+describe('Codex approval handling', () => {
+  it('keeps an approval pending until its owner supplies an available decision', async () => {
+    const { host, transport, events } = await connectHost();
+    command(transport, 'run');
+    const [approval] = host.getSnapshot().approvals;
+    expect(approval).toMatchObject({ id: 'run', conversationId: threadId, allowedScopes: ['once'] });
+    expect(host.getSnapshot()).toMatchObject({ activeTurnId: 'turn', busy: true, conversations: [{ status: 'active' }] });
+    await expect(host.conversation('other').resolveApproval('run', 'deny')).rejects.toThrow();
+    // JS callers can send values outside the TypeScript unions.
+    await expect(host.resolveApproval('run', 'later' as never)).rejects.toThrow();
+    await expect(host.resolveApproval('run', 'deny', 'forever' as never)).rejects.toThrow();
+    await expect(host.resolveApproval('run', 'approve', 'session')).rejects.toThrow('run');
+    expect(transport.response('run')).toBeUndefined();
 
-    expect(setup.controller.approvalsForThread('thread-1').map(({ id }) => id)).toStrictEqual(['first']);
-    expect(setup.controller.approvalsForThread('thread-2').map(({ id }) => id)).toStrictEqual(['second']);
-    expect(setup.controller.hasForThread('missing')).toBe(false);
-
-    setup.controller.denyAll();
-
-    expect(setup.controller.approvalsForThread('thread-1')).toStrictEqual([]);
-    expect(setup.controller.approvalsForThread('thread-2')).toStrictEqual([]);
-    expect(setup.transport.sent).toContainEqual({ id: 'first', result: { decision: 'decline' } });
-    expect(setup.transport.sent).toContainEqual({ id: 'second', result: { decision: 'decline' } });
-    setup.controller.close();
-  });
-
-  it('unsubscribes and clears pending approvals when closed', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('before-close'));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-
-    setup.controller.close();
-    setup.transport.emitServerRequestFrame(commandApproval('after-close'));
-
-    expect(setup.controller.approvalsForThread('thread-1')).toStrictEqual([]);
-  });
-
-  it('rejects unknown, invalid, mismatched, and unavailable resolutions without consuming approval', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('approval-1', { availableDecisions: ['accept', 'decline'] }));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-
-    await expect(setup.controller.resolve(undefined, 'missing', 'deny', 'once'))
-      .rejects.toThrow("Unknown approval 'missing'");
-    await expect(setup.controller.resolve('thread-2', 'approval-1', 'deny', 'once'))
-      .rejects.toThrow("belongs to conversation 'thread-1', not 'thread-2'");
-    await expect(setup.controller.resolve(undefined, 'approval-1', 'later' as never, 'once'))
-      .rejects.toThrow("Invalid approval decision 'later'");
-    await expect(setup.controller.resolve(undefined, 'approval-1', 'approve', 'forever' as never))
-      .rejects.toThrow("Invalid approval scope 'forever'");
-    await expect(setup.controller.resolve(undefined, 'approval-1', 'approve', 'session'))
-      .rejects.toThrow("Approval decision 'approve:session' is not available for 'approval-1'");
-    await setup.controller.resolve(undefined, 'approval-1', 'deny', 'session');
-    expect(setup.transport.sent).toContainEqual({ id: 'approval-1', result: { decision: 'decline' } });
-    expect(setup.controller.hasForThread('thread-1')).toBe(false);
-    setup.controller.close();
-  });
-
-  it('resolves an approval without a turn and emits exact host activity', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(legacyCommandApproval('legacy'));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-    const approval = setup.controller.approvalsForThread('thread-1')[0];
-    setup.host.emitEvent.mockClear();
-    setup.host.emitConversationActivity.mockClear();
-    setup.host.maybeClearWaitingBusy.mockClear();
-    setup.host.patch.mockClear();
-
-    await setup.controller.resolve(undefined, 'legacy', 'approve', 'session');
-
-    expect(setup.transport.sent).toContainEqual({ id: 'legacy', result: { decision: 'approved_for_session' } });
-    expect(setup.host.patch).toHaveBeenCalledWith({ approvals: [] });
-    expect(setup.host.maybeClearWaitingBusy).toHaveBeenCalledExactlyOnceWith('thread-1');
-    expect(setup.host.emitEvent).toHaveBeenCalledExactlyOnceWith('action', {
-      type: 'approval.resolved', conversationId: 'thread-1',
-      payload: { approval, decision: 'approve', scope: 'session', reason: 'host' },
-    });
-    expect(setup.host.emitConversationActivity).toHaveBeenCalledExactlyOnceWith('thread-1', 'action');
-    setup.controller.close();
-  });
-
-  it('clears only one conversation and reports every denied approval exactly', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('first'));
-    setup.transport.emitServerRequestFrame(legacyCommandApproval('without-turn'));
-    setup.transport.emitServerRequestFrame(commandApproval('other', { threadId: 'thread-2', itemId: 'other-item' }));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-2')).toBe(true));
-    setup.host.emitEvent.mockClear();
-    setup.host.patchRuntime.mockClear();
-    setup.host.patch.mockClear();
-
-    setup.controller.clearForThread('thread-1', 'conversation_removed');
-
-    expect(setup.controller.hasForThread('thread-1')).toBe(false);
-    expect(setup.controller.approvalsForThread('thread-2').map(({ id }) => id)).toStrictEqual(['other']);
-    expect(setup.transport.sent).toContainEqual({ id: 'first', result: { decision: 'decline' } });
-    expect(setup.transport.sent).toContainEqual({
-      id: 'without-turn', result: { decision: { denied: { rejection: 'Denied by user' } } },
-    });
-    expect(setup.host.patch).toHaveBeenCalledWith({ approvals: [] });
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('thread-1', {});
-    expect(setup.host.emitEvent.mock.calls).toStrictEqual([
-      ['notification', {
-        type: 'approval.resolved', conversationId: 'thread-1', turnId: 'turn-1',
-        payload: {
-          approval: expect.objectContaining({ id: 'first' }),
-          decision: 'deny', scope: 'once', reason: 'conversation_removed',
-        },
-      }],
-      ['notification', {
-        type: 'approval.resolved', conversationId: 'thread-1',
-        payload: {
-          approval: expect.objectContaining({ id: 'without-turn' }),
-          decision: 'deny', scope: 'once', reason: 'conversation_removed',
-        },
-      }],
+    await host.resolveApproval('run', 'deny', 'session');
+    expect(transport.response('run')).toStrictEqual({ id: 'run', result: { decision: 'decline' } });
+    expect(host.getSnapshot().approvals).toEqual([]);
+    await expect(host.resolveApproval('run', 'deny')).rejects.toThrow();
+    expect(events.filter(e => e.type.startsWith('approval.'))).toMatchObject([
+      { type: 'approval.requested', origin: 'notification', conversationId: threadId, turnId: 'turn', payload: { approval } },
+      { type: 'approval.resolved', origin: 'action', conversationId: threadId, turnId: 'turn',
+        payload: { approval, decision: 'deny', scope: 'session', reason: 'host' } },
     ]);
-    setup.controller.close();
+    expect(events).toContainEqual(expect.objectContaining({ type: 'conversation.activityChanged', origin: 'notification' }));
   });
 
-  it('handles known and unknown server resolutions with exact state refresh', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('server'));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-    const approval = setup.controller.approvalsForThread('thread-1')[0];
-    setup.host.emitEvent.mockClear();
-    setup.host.patch.mockClear();
-
-    setup.controller.handleServerResolved('server');
-
-    expect(setup.host.patch).toHaveBeenCalledWith({ approvals: [] });
-    expect(setup.host.maybeClearWaitingBusy).toHaveBeenCalledWith('thread-1');
-    expect(setup.host.emitEvent).toHaveBeenCalledExactlyOnceWith('notification', {
-      type: 'approval.resolved', conversationId: 'thread-1', turnId: 'turn-1',
-      payload: { approval, decision: null, scope: null, reason: 'server' },
-    });
-
-    setup.host.emitEvent.mockClear();
-    setup.host.patch.mockClear();
-    setup.controller.handleServerResolved('missing');
-    expect(setup.host.patch).toHaveBeenCalledWith({ approvals: [] });
-    expect(setup.host.emitEvent).not.toHaveBeenCalled();
-    setup.controller.close();
+  it('can steer an approved turn before its first assistant message arrives', async () => {
+    const { host, transport, events } = await connectHost({ 'turn/steer': () => ({ turnId: 'next' }) });
+    command(transport, 'run');
+    await host.resolveApproval('run', 'approve');
+    const snapshot = await host.steerMessage('Redirect');
+    expect(transport.lastRequest('turn/steer')?.params.expectedTurnId).toBe('turn');
+    expect(snapshot.activeTurnId).toBe('next');
+    expect(snapshot.messages.slice(-2)).toMatchObject([
+      { role: 'user', kind: 'steer', turnId: 'next', metadata: { turnId: 'next' } },
+      { role: 'assistant', turnId: 'next', status: 'streaming' },
+    ]);
+    expect(events.filter(e => e.type === 'turn.started')).toMatchObject([{ origin: 'action', turnId: 'next' }]);
   });
 
-  it('adds approvals with exact runtime, active snapshot, event, and activity updates', async () => {
-    const setup = approvals();
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(commandApproval('new'));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-    const approval = setup.controller.approvalsForThread('thread-1')[0];
-
-    expect(setup.host.createRuntime).toHaveBeenCalledWith('thread-1', { busy: true });
-    expect(setup.host.markRuntimeTurnActive).toHaveBeenCalledWith(setup.runtime, 'turn-1');
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('thread-1', { busy: true });
-    expect(setup.host.patchConversationStatus).toHaveBeenCalledWith('thread-1', 'active');
-    expect(setup.host.patch).toHaveBeenCalledWith({ approvals: [approval] });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', {
-      type: 'approval.requested', conversationId: 'thread-1', turnId: 'turn-1',
-      payload: { approval },
+  it('withdraws a turnless approval once without replying to the server', async () => {
+    const { host, transport, events } = await connectHost({}, { autoSelectFirstConversation: false });
+    transport.emitServerRequest('legacy', 'execCommandApproval', {
+      conversationId: threadId, callId: 'item', approvalId: null, command: ['test'], cwd: '/tmp', reason: null, parsedCmd: [],
     });
-    expect(setup.host.emitConversationActivity).toHaveBeenCalledWith('thread-1', 'notification');
-    setup.controller.close();
+    const [approval] = host.getConversationSnapshot(threadId).approvals;
+    expect(host.getSnapshot().approvals).toEqual([]);
+    expect(host.getConversationSnapshot(threadId)).toMatchObject({ busy: true, activeTurnId: null });
+    for (const requestId of ['legacy', 'unknown']) transport.emitNotification('serverRequest/resolved', { threadId, requestId });
+    expect(host.getConversationSnapshot(threadId)).toMatchObject({ busy: false, approvals: [] });
+    expect(transport.response('legacy')).toBeUndefined();
+    const resolved = events.filter(e => e.type === 'approval.resolved');
+    expect(resolved).toMatchObject([{ conversationId: threadId, origin: 'notification',
+      payload: { approval, decision: null, scope: null, reason: 'server' } }]);
+    expect(resolved[0]).not.toHaveProperty('turnId');
   });
 
-  it('omits turn activation and active approvals when neither exists', async () => {
-    const setup = approvals();
-    setup.state.activeConversationId = null;
-    await setup.client.start();
-    setup.transport.emitServerRequestFrame(legacyCommandApproval('background'));
-    await vi.waitFor(() => expect(setup.controller.hasForThread('thread-1')).toBe(true));
-
-    expect(setup.host.markRuntimeTurnActive).not.toHaveBeenCalled();
-    expect(setup.host.patch).toHaveBeenCalledWith({ approvals: [] });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', {
-      type: 'approval.requested', conversationId: 'thread-1',
-      payload: { approval: setup.controller.approvalsForThread('thread-1')[0] },
+  it('denies only the archived thread’s requests, then clears the remaining account on logout', async () => {
+    let signedIn = true;
+    const { host, transport, events } = await connectHost({
+      'account/read': () => ({ account: signedIn ? { type: 'apiKey' } : null, requiresOpenaiAuth: true, workspaceRouting: null }),
+      'account/logout': () => { signedIn = false; return {}; },
     });
-    setup.controller.close();
+    for (const id of [threadId, 'background', 'other']) {
+      command(transport, id, id);
+      ask(transport, id);
+    }
+    transport.emitServerRequest('legacy', 'execCommandApproval', {
+      conversationId: 'background', callId: 'item', approvalId: null, command: ['test'], cwd: '/tmp', reason: null, parsedCmd: [],
+    });
+    transport.emitNotification('thread/archived', { threadId: 'background' });
+    expect(transport.response('background')).toMatchObject({ result: { decision: 'decline' } });
+    expect(transport.response('legacy')).toMatchObject({ result: { decision: { denied: expect.anything() } } });
+    expect(transport.response('ask-background')).toHaveProperty('error');
+    expect(events.filter(e => e.type === 'approval.resolved' || e.type === 'clientRequest.resolved')).toMatchObject([
+      { conversationId: 'background', turnId: 'turn', payload: { decision: 'deny', scope: 'once', reason: 'conversation_removed' } },
+      { conversationId: 'background', payload: { approval: { id: 'legacy' }, reason: 'conversation_removed' } },
+      { conversationId: 'background', payload: { request: { id: 'ask-background' }, response: null, reason: 'conversation_removed' } },
+    ]);
+    expect(host.getSnapshot()).toMatchObject({ approvals: [{ id: threadId }], clientRequests: [{ id: 'ask-' + threadId }] });
+    expect(transport.response('other')).toBeUndefined();
+    await host.logout();
+    for (const id of [threadId, 'other']) {
+      expect(transport.response(id)).toMatchObject({ result: { decision: 'decline' } });
+      expect(transport.response('ask-' + id)).toHaveProperty('error');
+      expect(host.getConversationSnapshot(id)).toMatchObject({ approvals: [], clientRequests: [] });
+    }
+  });
+
+  it('drops outstanding requests without answering them when the host closes', async () => {
+    const { host, transport } = await connectHost();
+    command(transport, 'pending');
+    ask(transport, threadId);
+    await host.close();
+    command(transport, 'late');
+    expect(host.getConversationSnapshot(threadId)).toMatchObject({ approvals: [], clientRequests: [] });
+    expect(transport.response('pending')).toBeUndefined();
+    expect(transport.response('ask-' + threadId)).toBeUndefined();
   });
 });
-
-function approvals() {
-  const transport = new MockCodexAppServer();
-  const client = new CodexAppServerClient(transport);
-  const state = initialHostSnapshot(initialAuthentication());
-  state.activeConversationId = 'thread-1';
-  const runtime = createThreadRuntime('thread-1', state);
-  const runtimes = new Map([['thread-1', runtime]]);
-  const runtimeFor = (threadId: string) => {
-    let target = runtimes.get(threadId);
-    if (!target) {
-      target = createThreadRuntime(threadId, state);
-      runtimes.set(threadId, target);
-    }
-    return target;
-  };
-  const host: CodexHostApprovalsDependencies = {
-    activeConversationId: () => state.activeConversationId,
-    createRuntime: vi.fn((threadId, patch) => Object.assign(runtimeFor(threadId), patch)),
-    emitConversationActivity: vi.fn(),
-    emitEvent: vi.fn(),
-    markRuntimeTurnActive: vi.fn((target, turnId) => {
-      target.activeTurnId = turnId;
-      target.busy = true;
-    }),
-    maybeClearWaitingBusy: vi.fn(),
-    patch: vi.fn((patch: Partial<CodexSnapshot>) => Object.assign(state, patch)),
-    patchConversationStatus: vi.fn(),
-    patchRuntime: vi.fn((threadId, patch) => Object.assign(runtimeFor(threadId), patch)),
-  };
-  return {
-    controller: new CodexHostApprovalsController(client, host),
-    client,
-    host: host as typeof host & {
-      createRuntime: ReturnType<typeof vi.fn>;
-      emitConversationActivity: ReturnType<typeof vi.fn>;
-      emitEvent: ReturnType<typeof vi.fn>;
-      markRuntimeTurnActive: ReturnType<typeof vi.fn>;
-      maybeClearWaitingBusy: ReturnType<typeof vi.fn>;
-      patch: ReturnType<typeof vi.fn>;
-      patchRuntime: ReturnType<typeof vi.fn>;
-      patchConversationStatus: ReturnType<typeof vi.fn>;
-    },
-    runtime, state, transport,
-  };
-}
-
-type CommandApprovalRequest = Extract<ServerRequest, { method: 'item/commandExecution/requestApproval' }>;
-type LegacyCommandApprovalRequest = Extract<ServerRequest, { method: 'execCommandApproval' }>;
-
-function commandApproval(
-  id: string,
-  overrides: Partial<CommandApprovalRequest['params']> = {},
-): CommandApprovalRequest {
-  return {
-    id,
-    method: 'item/commandExecution/requestApproval',
-    params: {
-      kind: 'command', threadId: 'thread-1', turnId: 'turn-1', itemId: 'command-1', startedAtMs: 1,
-      command: 'npm test', cwd: '/workspace', reason: 'Run tests', environmentId: null,
-      networkApprovalContext: null, additionalPermissions: null,
-      availableDecisions: ['accept', 'decline'],
-      ...overrides,
-    },
-  };
-}
-
-function legacyCommandApproval(id: string): LegacyCommandApprovalRequest {
-  return {
-    id,
-    method: 'execCommandApproval',
-    params: {
-      conversationId: 'thread-1', callId: `item-${id}`, approvalId: null,
-      command: ['npm', 'test'], cwd: '/workspace', reason: null, parsedCmd: [],
-    },
-  };
-}

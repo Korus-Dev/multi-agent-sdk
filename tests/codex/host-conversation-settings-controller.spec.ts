@@ -254,101 +254,10 @@ describe('CodexHostConversationSettingsController', () => {
     expect(setup.host.patchRuntime).not.toHaveBeenCalled();
   });
 
-  it('creates a conversation when needed, normalizes a goal, and emits the authoritative response', async () => {
+  it('does not send a goal when creation left no active conversation', async () => {
     const setup = setupSettings({ activeConversationId: null });
-    const responseGoal = goal('created-thread', 'Ship safely', 800);
-    setup.client.request.mockResolvedValue({ goal: responseGoal });
-    setup.host.createConversation.mockImplementation(async () => {
-      setup.state.activeConversationId = 'created-thread';
-      setup.createRuntime('created-thread');
-    });
-
-    await expect(setup.controller.setGoal('  Ship safely  ', 800)).resolves.toBe(setup.state);
-
-    expect(setup.host.ensureConnected).toHaveBeenCalledOnce();
-    expect(setup.host.createConversation).toHaveBeenCalledOnce();
-    expect(setup.client.request).toHaveBeenCalledWith('thread/goal/set', {
-      threadId: 'created-thread', objective: 'Ship safely', status: 'active', tokenBudget: 800,
-    });
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('created-thread', { goal: responseGoal });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('action', {
-      type: 'conversation.goalChanged', conversationId: 'created-thread',
-      payload: { goal: responseGoal },
-    });
-    const emitted = setup.host.emitEvent.mock.calls[0]![1] as { payload: { goal: unknown } };
-    expect(emitted.payload.goal).not.toBe(responseGoal);
-  });
-
-  it('omits an unspecified goal budget, suppresses an unchanged event, and still refreshes runtime state', async () => {
-    const existing = goal('thread-1', 'Same goal', null);
-    const setup = setupSettings({ runtimePatch: { goal: existing } });
-    setup.client.request.mockResolvedValue({ goal: { ...existing } });
-
-    await setup.controller.setGoalForThread('thread-1', ' Same goal ');
-
-    expect(setup.client.request).toHaveBeenCalledWith('thread/goal/set', {
-      threadId: 'thread-1', objective: 'Same goal', status: 'active',
-    });
-    const params = setup.client.request.mock.calls[0]![1] as Record<string, unknown>;
-    expect(params).not.toHaveProperty('tokenBudget');
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('thread-1', { goal: existing });
-    expect(setup.host.emitEvent).not.toHaveBeenCalled();
-  });
-
-  it('sets a goal on the active conversation without creating a replacement thread', async () => {
-    const setup = setupSettings();
-    setup.client.request.mockResolvedValue({ goal: goal('thread-1', 'Keep thread', null) });
-
-    await setup.controller.setGoal('Keep thread', null);
-
-    expect(setup.host.createConversation).not.toHaveBeenCalled();
-    expect(setup.client.request).toHaveBeenCalledWith('thread/goal/set', {
-      threadId: 'thread-1', objective: 'Keep thread', status: 'active', tokenBudget: null,
-    });
-  });
-
-  it('rejects empty goals, missing created threads, and mismatched authoritative goal responses', async () => {
-    const setup = setupSettings();
-    await expect(setup.controller.setGoalForThread('thread-1', ' \n ')).rejects.toThrow(
-      'Goal objective cannot be empty',
-    );
+    await expect(setup.controller.setGoal('Ship')).rejects.toThrow('did not create a conversation');
     expect(setup.client.request).not.toHaveBeenCalled();
-
-    setup.client.request.mockResolvedValue({ goal: goal('other-thread', 'Wrong thread', null) });
-    await expect(setup.controller.setGoalForThread('thread-1', 'Wrong thread')).rejects.toThrow(
-      "Codex thread/goal/set returned a goal for 'other-thread' instead of 'thread-1'",
-    );
-    expect(setup.host.patchRuntime).not.toHaveBeenCalled();
-
-    const missing = setupSettings({ activeConversationId: null });
-    await expect(missing.controller.setGoal('New goal')).rejects.toThrow(
-      'Codex did not create a conversation',
-    );
-  });
-
-  it('clears an active goal and emits exactly one authoritative null transition', async () => {
-    const setup = setupSettings({ runtimePatch: { goal: goal('thread-1', 'Existing', null) } });
-
-    await expect(setup.controller.clearGoal()).resolves.toBe(setup.state);
-
-    expect(setup.host.ensureConnected).toHaveBeenCalledOnce();
-    expect(setup.client.request).toHaveBeenCalledWith('thread/goal/clear', { threadId: 'thread-1' });
-    expect(setup.host.patchRuntime).toHaveBeenCalledWith('thread-1', { goal: null });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('action', {
-      type: 'conversation.goalChanged', conversationId: 'thread-1', payload: { goal: null },
-    });
-  });
-
-  it('returns immediately without an active thread and suppresses duplicate clear-goal events', async () => {
-    const inactive = setupSettings({ activeConversationId: null });
-    await expect(inactive.controller.clearGoal()).resolves.toBe(inactive.state);
-    expect(inactive.client.request).not.toHaveBeenCalled();
-
-    const empty = setupSettings();
-    await empty.controller.clearGoalForThread('thread-1');
-    expect(empty.client.request).toHaveBeenCalledWith('thread/goal/clear', { threadId: 'thread-1' });
-    expect(empty.host.patchRuntime).toHaveBeenCalledWith('thread-1', { goal: null });
-    expect(empty.host.emitEvent).not.toHaveBeenCalled();
   });
 });
 
@@ -404,19 +313,12 @@ function setupSettings(options: {
   const controller = new CodexHostConversationSettingsController(
     client as never, options.defaults ?? {}, host,
   );
-  return { client, controller, createRuntime, host, runtimes, state };
+  return { client, controller, host, runtimes, state };
 }
 
 function summary(id: string): CodexConversationSummary {
   return {
     id, title: id, preview: '', cwd: `/workspace/${id}`, status: 'idle', turnCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-  };
-}
-
-function goal(threadId: string, objective: string, tokenBudget: number | null) {
-  return {
-    threadId, objective, status: 'active' as const, tokenBudget,
-    tokensUsed: 10, timeUsedSeconds: 20, createdAt: 1, updatedAt: 2,
   };
 }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCodexConversationReplica } from '../../src/core/codex-engine';
 import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
-import { MockCodexAppServer, lastRequest } from './helpers/host-fixture';
+import { MockCodexAppServer } from './helpers/host-fixture';
 
 const profiles = [
   { version: '0.164', account: { type: 'chatgpt', email: 'person@example.test', planType: 'pro' } },
@@ -24,9 +24,9 @@ describe('Codex CLI wire compatibility', () => {
       const replica = createCodexConversationReplica(host.getConversationSnapshot('thread-existing'));
       host.onConversationEvent('thread-existing', event => replica.apply(event));
       expect(host.getSnapshot().authentication.account).toStrictEqual(account);
-      expect(lastRequest(transport, 'initialize')).toMatchObject({ params: {
-        capabilities: { experimentalApi: true, requestAttestation: false, ...(human ? { requiredHumanApproval: true } : {}) },
-      } });
+      expect(transport.lastRequest('initialize')?.params.capabilities).toStrictEqual({
+        experimentalApi: true, requestAttestation: false, ...(human ? { requiredHumanApproval: true } : {}),
+      });
       const request = (id: string) => transport.emitServerRequestFrame({ id, method: 'item/commandExecution/requestApproval', params: {
         kind: human ? 'humanCommand' : 'command', threadId: 'thread-existing', turnId: 'turn', itemId: 'command',
         startedAtMs: 1, environmentId: null, command: 'check', availableDecisions: ['accept', 'decline', 'cancel'],

@@ -1,6 +1,8 @@
 import type { RpcMessage, v2 } from '@korus-dev/codex-sdk';
 import { CodexAppServerClient } from '@korus-dev/codex-sdk';
-import { CodexHost } from '../../../src/providers/codex';
+import { onTestFinished } from 'vitest';
+import { CodexHost, type CodexHostOptions } from '../../../src/providers/codex';
+import type { CodexEvent } from '../../../src/internal';
 import {
   MockCodexAppServer as StrictMockCodexAppServer,
   type MockCodexAppServerHandlers,
@@ -15,6 +17,19 @@ export class MockCodexAppServer extends StrictMockCodexAppServer {
 }
 
 export type StandardMutation = keyof typeof standardMutationHandlers;
+
+export async function connectHost(
+  handlers: MockCodexAppServerHandlers = {},
+  options: Omit<CodexHostOptions, 'client'> = {},
+) {
+  const transport = new MockCodexAppServer(handlers);
+  const host = new CodexHost({ ...options, client: new CodexAppServerClient(transport) });
+  onTestFinished(() => host.close());
+  await host.connect();
+  const events: CodexEvent[] = [];
+  onTestFinished(host.onEvent(event => events.push(event)));
+  return { host, transport, events };
+}
 
 export function createHarness(
   ...mutations: StandardMutation[]

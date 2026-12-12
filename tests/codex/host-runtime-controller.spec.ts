@@ -1,383 +1,168 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ConversationMessage } from '../../src/core/codex-client-contracts';
-import type { CodexConversationSummary, CodexSnapshot } from '../../src/internal';
+import type { CodexConversationSummary, CodexEvent } from '../../src/internal';
 import { CodexHostRuntimeController } from '../../src/providers/codex/host-runtime-controller';
 import { initialAuthentication } from '../../src/providers/codex/host-authentication';
 import { initialHostSnapshot } from '../../src/providers/codex/host-runtime';
+import type { HostEventInput } from '../../src/providers/codex/host-events';
 
-describe('CodexHostRuntimeController', () => {
-  it('creates, patches, requires, forgets, and clears isolated runtimes', () => {
-    const { controller } = setupRuntimeController();
-    expect(controller.get('thread-1')).toBeUndefined();
-
-    const first = controller.create('thread-1', { cwd: '/one' });
-    expect(controller.get('thread-1')).toBe(first);
-    expect([...controller.values()]).toStrictEqual([first]);
-    expect(controller.create('thread-1', { busy: true })).toBe(first);
-    expect(first).toMatchObject({ cwd: '/one', busy: true });
-    expect(controller.require('thread-2').threadId).toBe('thread-2');
-
-    controller.forget('thread-1');
-    expect(controller.get('thread-1')).toBeUndefined();
-    expect(controller.get('thread-2')).toBeDefined();
-    controller.clear();
-    expect([...controller.values()]).toStrictEqual([]);
-  });
-
-  it('resets semantic event deduplication when a runtime is forgotten or all runtimes are cleared', () => {
-    const setup = setupRuntimeController();
-    const value = summary('thread-1');
-    const runtime = setup.controller.create('thread-1');
-    setup.controller.emitSummaryUpserted(value, 'updated', 'action');
-    setup.controller.emitConversationActivity('thread-1', 'action');
-    setup.controller.emitConversationSettings('thread-1', 'action');
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(3);
-
-    setup.controller.forget('thread-1');
-    setup.controller.create('thread-1', runtime);
-    setup.controller.emitSummaryUpserted(value, 'updated', 'action');
-    setup.controller.emitConversationActivity('thread-1', 'action');
-    setup.controller.emitConversationSettings('thread-1', 'action');
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(6);
-
-    setup.controller.clear();
-    setup.controller.create('thread-1', runtime);
-    setup.controller.emitSummaryUpserted(value, 'updated', 'action');
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(7);
-  });
-
-  it('projects approvals and client requests into snapshots without losing global state', () => {
-    const approval = { id: 'approval-1' };
-    const request = { id: 'request-1' };
-    const setup = setupRuntimeController([approval], [request]);
-    setup.state.status = 'ready';
-    const runtime = setup.controller.create('thread-1', { busy: true });
-
-    expect(setup.controller.projection(runtime)).toMatchObject({
-      approvals: [approval],
-      clientRequests: [request],
-      busy: true,
-    });
-    expect(setup.controller.snapshot(runtime)).toMatchObject({
-      status: 'ready',
-      approvals: [approval],
-      clientRequests: [request],
-      busy: true,
-    });
-    expect(setup.approvalsForThread).toHaveBeenCalledWith('thread-1');
-    expect(setup.requestsForThread).toHaveBeenCalledWith('thread-1');
-  });
-
-  it('activates a runtime and emits its public selection event', () => {
-    const setup = setupRuntimeController();
-    const runtime = setup.controller.create('thread-1', { busy: true });
-    setup.controller.activate(runtime);
-
-    expect(setup.state).toMatchObject({ activeConversationId: 'thread-1', busy: true });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('action', {
-      type: 'conversation.selected',
-      payload: { conversationId: 'thread-1' },
-    });
-  });
-
-  it('emits the current host status and error', () => {
-    const setup = setupRuntimeController();
-    setup.state.status = 'error';
-    setup.state.error = 'disconnected';
-    setup.controller.emitHostStatus('lifecycle');
-
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('lifecycle', {
-      type: 'host.statusChanged',
-      payload: { status: 'error', error: 'disconnected' },
-    });
-  });
-
-  it('projects active runtime patches and only notifies listeners for background runtimes', () => {
-    const setup = setupRuntimeController();
-    setup.controller.create('active');
-    setup.controller.create('background');
-    setup.state.activeConversationId = 'active';
-
-    setup.controller.patch('active', { busy: true, error: 'active error' });
-    expect(setup.state).toMatchObject({ busy: true, error: 'active error' });
-    expect(setup.host.patch).toHaveBeenLastCalledWith(expect.objectContaining({ busy: true }), 'active');
-    expect(setup.host.notifyConversationListeners).not.toHaveBeenCalled();
-
-    setup.controller.patch('background', { busy: true });
-    expect(setup.controller.get('background')?.busy).toBe(true);
-    expect(setup.host.notifyConversationListeners).toHaveBeenCalledWith('background');
-  });
-
-  it('emits changed summaries once while still scheduling every plugin refresh', () => {
-    const setup = setupRuntimeController();
-    const value = summary('thread-1');
-    setup.controller.emitSummaryUpserted(value, 'created', 'action');
-    setup.controller.emitSummaryUpserted({ ...value }, 'updated', 'notification');
-
-    expect(setup.host.schedulePluginRefresh).toHaveBeenCalledTimes(2);
-    expect(setup.host.emitEvent).toHaveBeenCalledOnce();
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('action', {
-      type: 'conversation.summaryUpserted',
-      conversationId: 'thread-1',
-      payload: { summary: value, reason: 'created' },
-    });
-
-    setup.controller.emitSummaryUpserted({ ...value, preview: 'changed' }, 'updated', 'notification');
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(2);
-    expect(setup.host.emitEvent).toHaveBeenLastCalledWith('notification', expect.objectContaining({
-      type: 'conversation.summaryUpserted',
-      payload: expect.objectContaining({ reason: 'updated', summary: expect.objectContaining({ preview: 'changed' }) }),
-    }));
-  });
-
-  it('deduplicates activity and settings events by their complete semantic payloads', () => {
-    const setup = setupRuntimeController();
-    const runtime = setup.controller.create('thread-1', {
-      approvalPreset: 'ask-for-approval',
-      busy: true,
-      error: 'waiting',
-      planMode: true,
-      selectedModelId: 'model-1',
-      selectedReasoningEffort: 'high',
-      selectedServiceTier: 'fast',
-      threadStatus: { type: 'active', activeFlags: ['waitingOnApproval'] },
-    });
-
-    setup.controller.emitConversationActivity('thread-1', 'notification');
-    setup.controller.emitConversationActivity('thread-1', 'action');
-    expect(setup.host.emitEvent).toHaveBeenCalledOnce();
-    expect(setup.host.emitEvent).toHaveBeenLastCalledWith('notification', {
-      type: 'conversation.activityChanged',
-      conversationId: 'thread-1',
-      payload: {
-        threadStatus: { type: 'active', activeFlags: ['waitingOnApproval'] },
-        busy: true,
-        error: 'waiting',
-      },
-    });
-    runtime.busy = false;
-    setup.controller.emitConversationActivity('thread-1', 'action');
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(2);
-
-    setup.host.emitEvent.mockClear();
-    setup.controller.emitConversationSettings('thread-1', 'notification');
-    setup.controller.emitConversationSettings('thread-1', 'action');
-    expect(setup.host.emitEvent).toHaveBeenCalledOnce();
-    expect(setup.host.emitEvent).toHaveBeenLastCalledWith('notification', {
-      type: 'conversation.settingsChanged',
-      conversationId: 'thread-1',
-      payload: {
-        approvalPreset: 'ask-for-approval',
-        selectedModelId: 'model-1',
-        selectedReasoningEffort: 'high',
-        selectedServiceTier: 'fast',
-        planMode: true,
-      },
-    });
-    runtime.planMode = false;
-    setup.controller.emitConversationSettings('thread-1', 'action');
-    expect(setup.host.emitEvent).toHaveBeenCalledTimes(2);
-  });
-
-  it('emits skills, permissions, and full history as detached payloads', () => {
-    const setup = setupRuntimeController();
-    const runtime = setup.controller.create('thread-1', {
-      activeTurnId: 'turn-2',
-      approvalPresets: ['ask-for-approval'],
-      busy: true,
-      cwd: '/workspace',
-      historyHasOlder: true,
-      historyLoadingOlder: true,
-      messages: [message('assistant', 'assistant')],
-      permissionProfiles: [{ id: ':workspace', description: null, allowed: true }],
-      skillCatalogStatus: 'loaded',
-      skills: [{ name: 'review', path: '/skills/review/SKILL.md', enabled: true }],
-      threadStatus: { type: 'idle' },
-      turnIds: ['turn-1', 'turn-2'],
-      turns: [completedTurn('turn-1'), completedTurn('turn-2')],
-    });
-
-    setup.controller.emitConversationSkills('thread-1', 'action');
-    setup.controller.emitConversationPermissions('thread-1', 'notification');
-    setup.controller.emitHistoryReplaced('thread-1', 'resync', 'action');
-
-    expect(setup.host.emitEvent).toHaveBeenNthCalledWith(1, 'action', {
-      type: 'conversation.skillsChanged',
-      conversationId: 'thread-1',
-      payload: { cwd: '/workspace', skills: runtime.skills, status: 'loaded' },
-    });
-    expect(setup.host.emitEvent).toHaveBeenNthCalledWith(2, 'notification', {
-      type: 'conversation.permissionsChanged',
-      conversationId: 'thread-1',
-      payload: {
-        cwd: '/workspace',
-        permissionProfiles: runtime.permissionProfiles,
-        approvalPresets: ['ask-for-approval'],
-      },
-    });
-    expect(setup.host.emitEvent).toHaveBeenNthCalledWith(3, 'action', {
-      type: 'conversation.historyReplaced',
-      conversationId: 'thread-1',
-      payload: {
-        reason: 'resync',
-        messages: runtime.messages,
-        threadStatus: { type: 'idle' },
-        state: expect.objectContaining({
-          activeTurnId: 'turn-2',
-          busy: true,
-          turnIds: ['turn-1', 'turn-2'],
-          turns: runtime.turns,
-          historyState: expect.objectContaining({ hasOlder: true, loadingOlder: true }),
-        }),
-      },
-    });
-    expect(setup.host.emitEvent.mock.calls[0]![1].payload.skills).not.toBe(runtime.skills);
-  });
-
-  it('skips empty prepends and rematerializes prepended messages from current state', () => {
-    const setup = setupRuntimeController();
-    const current = message('same', 'assistant', [{ type: 'text', text: 'current' }]);
-    setup.controller.create('thread-1', { messages: [current] });
-    setup.controller.emitHistoryPrepended('thread-1', [], 'action');
-    expect(setup.host.emitEvent).not.toHaveBeenCalled();
-
-    const historical = message('same', 'assistant', [{ type: 'text', text: 'historical' }]);
-    const missing = message('missing', 'user');
-    setup.controller.emitHistoryPrepended('thread-1', [historical, missing], 'notification');
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', {
-      type: 'conversation.historyPrepended',
-      conversationId: 'thread-1',
-      payload: {
-        messages: [current, missing],
-        state: expect.objectContaining({
-          turnIds: [],
-          turns: [],
-          historyState: expect.any(Object),
-        }),
-      },
-    });
-    expect(setup.host.emitEvent.mock.calls[0]![1].payload.messages).not.toBe(setup.controller.get('thread-1')?.messages);
-  });
-
-  it('finds the matching tool message and the latest ordinary assistant message for a turn', () => {
-    const setup = setupRuntimeController();
-    const older = message('older', 'assistant', [], { turnId: 'turn-1' });
-    const tool = message('tool-message', 'assistant', [{ type: 'tool', id: 'tool-1' }], { turnId: 'turn-1' });
-    const textWithId = message('text-id', 'assistant', [{ type: 'text', id: 'tool-1', text: 'no' }], { turnId: 'turn-1' });
-    const wrongTool = message('wrong-tool', 'assistant', [{ type: 'tool', id: 'other' }], { turnId: 'turn-1' });
-    const noMetadata = message('no-metadata', 'assistant');
-    const noMetadataLatest = message('no-metadata-latest', 'assistant');
-    const special = { ...message('special', 'assistant', [], { turnId: 'turn-1' }), kind: 'steer' as const };
-    const user = message('user', 'user', [], { turnId: 'turn-1' });
-    setup.controller.create('thread-1', {
-      messages: [noMetadata, textWithId, wrongTool, older, tool, user, special, noMetadataLatest],
-    });
-
-    expect(setup.controller.messageContainingTool('thread-1', 'turn-1', 'tool-1')).toBe(tool);
-    expect(setup.controller.messageContainingTool('thread-1', 'other', 'tool-1')).toBeNull();
-    expect(setup.controller.messageContainingTool('thread-1', 'turn-1', 'missing')).toBeNull();
-    expect(setup.controller.assistantMessageForTurn('thread-1', 'turn-1')).toBe(tool);
-    expect(setup.controller.assistantMessageForTurn('thread-1', 'missing')).toBeNull();
-  });
-
-  it('marks turns active without duplicating an existing turn id', () => {
-    const setup = setupRuntimeController();
-    const runtime = setup.controller.create('thread-1', { turnIds: ['turn-1'], turnStartPending: true });
-    setup.controller.markTurnActive(runtime, 'turn-1');
-    expect(runtime).toMatchObject({ activeTurnId: 'turn-1', busy: true, turnStartPending: false });
-    expect(runtime.turnIds).toStrictEqual(['turn-1']);
-
-    setup.controller.markTurnActive(runtime, 'turn-2');
-    expect(runtime.turnIds).toStrictEqual(['turn-1', 'turn-2']);
-  });
-
-  it('patches only the matching conversation status and turn count and emits each summary', () => {
-    const setup = setupRuntimeController();
-    const first = summary('thread-1');
-    const second = summary('thread-2');
-    setup.state.conversations = [first, second];
-
-    setup.controller.patchConversationStatus('thread-2', 'active', 'action');
-    expect(setup.state.conversations[0]).toBe(first);
-    expect(setup.state.conversations[1]).toMatchObject({ id: 'thread-2', status: 'active' });
-    expect(setup.host.emitEvent).toHaveBeenLastCalledWith('action', expect.objectContaining({
-      type: 'conversation.summaryUpserted',
-      conversationId: 'thread-2',
-      payload: expect.objectContaining({ reason: 'updated' }),
-    }));
-
-    setup.host.emitEvent.mockClear();
-    setup.controller.patchConversationTurnCount('thread-2', 7);
-    expect(setup.state.conversations[0]).toMatchObject({ id: 'thread-1', turnCount: 0 });
-    expect(setup.state.conversations[1]).toMatchObject({ id: 'thread-2', turnCount: 7 });
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', expect.objectContaining({
-      type: 'conversation.summaryUpserted',
-      conversationId: 'thread-2',
-      payload: expect.objectContaining({ reason: 'updated' }),
-    }));
-
-    setup.host.emitEvent.mockClear();
-    setup.controller.patchConversationStatus('missing', 'error');
-    expect(setup.host.emitEvent).not.toHaveBeenCalled();
-
-    setup.controller.patchConversationStatus('thread-1', 'error');
-    expect(setup.host.emitEvent).toHaveBeenCalledWith('notification', expect.objectContaining({
-      type: 'conversation.summaryUpserted',
-      conversationId: 'thread-1',
-      payload: expect.objectContaining({ reason: 'updated' }),
-    }));
-  });
-});
-
-function setupRuntimeController(approvals: unknown[] = [], requests: unknown[] = []) {
+function runtimeFixture() {
   const state = initialHostSnapshot(initialAuthentication());
-  const approvalsForThread = vi.fn(() => approvals);
-  const requestsForThread = vi.fn(() => requests);
-  const host = {
-    emitEvent: vi.fn(),
-    getState: vi.fn(() => state),
-    notifyConversationListeners: vi.fn(),
-    patch: vi.fn((patch: Partial<CodexSnapshot>) => Object.assign(state, patch)),
-    schedulePluginRefresh: vi.fn(),
-  };
+  const events: (HostEventInput & { origin: CodexEvent['origin'] })[] = [];
+  const notify = vi.fn();
+  const refresh = vi.fn();
   const controller = new CodexHostRuntimeController(
-    { approvalsForThread } as never,
-    { requestsForThread } as never,
-    host,
+    { approvalsForThread: () => [] } as never,
+    { requestsForThread: () => [] } as never,
+    {
+      emitEvent: (origin, event) => events.push({ ...event, origin }),
+      getState: () => state,
+      notifyConversationListeners: notify,
+      patch: patch => Object.assign(state, patch),
+      schedulePluginRefresh: refresh,
+    },
   );
-  return { approvalsForThread, controller, host, requestsForThread, state };
+  return { controller, events, state, notify, refresh };
 }
 
 function summary(id: string): CodexConversationSummary {
   return {
-    id,
-    title: `Title ${id}`,
-    preview: `Preview ${id}`,
-    cwd: `/workspace/${id}`,
-    status: 'idle',
-    turnCount: 0,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
+    id, title: id, preview: 'Preview', cwd: '/workspace', status: 'idle', turnCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
   };
 }
 
-function message(
-  id: string,
-  role: ConversationMessage['role'],
-  parts: unknown[] = [],
-  metadata?: Record<string, unknown>,
-): ConversationMessage {
-  return { id, role, status: 'complete', parts, metadata } as ConversationMessage;
-}
+describe('Codex runtime state', () => {
+  it('projects only the active thread and notifies background listeners independently', () => {
+    const { controller, events, state, notify } = runtimeFixture();
+    state.status = 'ready';
+    const active = controller.create('a', { cwd: '/one' });
+    expect(controller.create('a', { busy: true })).toBe(active);
+    controller.activate(active);
+    expect(state).toMatchObject({ activeConversationId: 'a', busy: true });
+    expect(events).toContainEqual({ type: 'conversation.selected', origin: 'action', payload: { conversationId: 'a' } });
+    controller.patch('a', { error: 'active' });
+    controller.patch('b', { error: 'background' });
+    expect(state.error).toBe('active');
+    expect(notify.mock.calls).toEqual([['b']]);
+    expect(controller.snapshot(controller.require('b'))).toMatchObject({ status: 'ready', error: 'background' });
+    expect(active.cwd).toBe('/one');
+    controller.forget('b');
+    expect([...controller.values()]).toEqual([active]);
+    controller.clear();
+    expect(controller.get('a')).toBeUndefined();
+  });
 
-function completedTurn(id: string) {
-  return {
-    id,
-    status: 'completed' as const,
-    error: null,
-    willRetry: false,
-    startedAt: null,
-    completedAt: null,
-    durationMs: null,
-  };
-}
+  it('deduplicates unchanged events until the thread or the entire session is forgotten', () => {
+    const { controller, events, refresh } = runtimeFixture();
+    const settings = {
+      approvalPreset: 'ask-for-approval', selectedModelId: 'model', selectedReasoningEffort: 'high',
+      selectedServiceTier: 'fast', planMode: true,
+    } as const;
+    const activity = { busy: true, error: 'waiting', threadStatus: { type: 'idle' as const } };
+    const initial = { ...settings, ...activity };
+    const value = summary('a');
+    function emit() {
+      controller.emitSummaryUpserted(value, 'updated', 'action');
+      controller.emitConversationActivity('a', 'notification');
+      controller.emitConversationSettings('a', 'action');
+    }
+    controller.create('a', initial);
+    emit();
+    emit();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(events).toStrictEqual([
+      { type: 'conversation.summaryUpserted', origin: 'action', conversationId: 'a', payload: { summary: value, reason: 'updated' } },
+      { type: 'conversation.activityChanged', origin: 'notification', conversationId: 'a', payload: activity },
+      { type: 'conversation.settingsChanged', origin: 'action', conversationId: 'a', payload: settings },
+    ]);
+    for (const reset of [() => controller.forget('a'), () => controller.clear()]) {
+      events.length = 0;
+      reset();
+      controller.create('a', initial);
+      emit();
+      expect(events.map(e => e.type)).toEqual(['conversation.summaryUpserted', 'conversation.activityChanged', 'conversation.settingsChanged']);
+    }
+    events.length = 0;
+    value.title = 'New title';
+    controller.patch('a', { busy: false, planMode: false });
+    emit();
+    value.preview = 'New preview';
+    emit();
+    expect(events).toMatchObject([
+      { payload: { summary: { title: 'New title', preview: 'Preview' } } },
+      { payload: { busy: false } }, { payload: { planMode: false } },
+      { payload: { summary: { preview: 'New preview' } } },
+    ]);
+  });
+
+  it('publishes status and turn counts for the matching summary only', () => {
+    const { state, controller, events } = runtimeFixture();
+    state.conversations = [summary('a'), summary('b')];
+    controller.patchConversationStatus('b', 'active', 'action');
+    controller.patchConversationTurnCount('b', 7);
+    controller.patchConversationStatus('missing', 'error');
+    expect(state.conversations).toMatchObject([summary('a'), { id: 'b', status: 'active', turnCount: 7 }]);
+    expect(events).toMatchObject([
+      { origin: 'action', conversationId: 'b', payload: { reason: 'updated', summary: { status: 'active', turnCount: 0 } } },
+      { origin: 'notification', conversationId: 'b', payload: { reason: 'updated', summary: { turnCount: 7 } } },
+    ]);
+  });
+
+  it('keeps published catalogs and turn history detached from later runtime edits', () => {
+    const { controller, events } = runtimeFixture();
+    const runtime = controller.create('a', {
+      cwd: '/workspace', historyHasOlder: true, historyLoadingOlder: true, turnStartPending: true,
+      messages: [{ id: 'item', role: 'assistant', status: 'complete', parts: [] }],
+      skills: [{ name: 'review', path: '/skills/review/SKILL.md', enabled: true }], skillCatalogStatus: 'loaded',
+      permissionProfiles: [{ id: ':workspace', description: null, allowed: true }], approvalPresets: ['ask-for-approval'],
+    });
+    for (const id of ['first', 'first', 'second']) controller.markTurnActive(runtime, id);
+    expect(runtime).toMatchObject({ turnStartPending: false, activeTurnId: 'second', busy: true, turnIds: ['first', 'second'] });
+    controller.emitConversationSkills('a', 'action');
+    controller.emitConversationPermissions('a', 'notification');
+    controller.emitHistoryReplaced('a', 'resync', 'action');
+    const before = structuredClone(runtime);
+    runtime.skills.length = runtime.permissionProfiles.length = runtime.approvalPresets.length = 0;
+    runtime.messages.length = runtime.turns.length = 0;
+    expect(events).toMatchObject([
+      { type: 'conversation.skillsChanged', origin: 'action', payload: { cwd: before.cwd, skills: before.skills, status: 'loaded' } },
+      { type: 'conversation.permissionsChanged', origin: 'notification', payload: {
+        cwd: before.cwd, permissionProfiles: before.permissionProfiles, approvalPresets: before.approvalPresets,
+      } },
+      { type: 'conversation.historyReplaced', origin: 'action', payload: {
+        reason: 'resync', messages: before.messages, threadStatus: before.threadStatus,
+        state: { activeTurnId: 'second', busy: true, turnIds: before.turnIds, turns: before.turns,
+          historyState: { hasOlder: true, loadingOlder: true } },
+      } },
+    ]);
+  });
+
+  it('skips empty pages and prepends the current version of each known message', () => {
+    const { controller, events } = runtimeFixture();
+    const current: ConversationMessage = { id: 'same', role: 'assistant', status: 'complete', parts: [{ type: 'text', text: 'current' }] };
+    const missing = { ...current, id: 'missing' };
+    controller.create('a', { messages: [current] });
+    controller.emitHistoryPrepended('a', [], 'action');
+    controller.emitHistoryPrepended('a', [{ ...current, parts: [] }, missing], 'notification');
+    expect(events).toMatchObject([{ type: 'conversation.historyPrepended', origin: 'notification',
+      conversationId: 'a', payload: { messages: [current, missing], state: { turnIds: [], turns: [] } } }]);
+  });
+
+  it('locates the requested tool and latest ordinary assistant message within one turn', () => {
+    const { controller } = runtimeFixture();
+    const base: ConversationMessage = { id: 'older', role: 'assistant', status: 'complete', metadata: { turnId: 't' }, parts: [] };
+    const tool = { type: 'tool', id: 'tool', title: 'Tool', status: 'running' } as const;
+    const latest = { ...base, id: 'latest', parts: [tool] };
+    controller.create('a', { messages: [
+      base, { ...base, id: 'other', parts: [{ type: 'text', itemId: 'tool', text: '' }, { ...tool, id: 'wrong' }] },
+      latest, { ...base, id: 'user', role: 'user' }, { ...base, id: 'steer', kind: 'steer' },
+      { ...base, id: 'unscoped', metadata: undefined },
+    ] });
+    expect(controller.messageContainingTool('a', 't', 'tool')).toBe(latest);
+    expect(controller.messageContainingTool('a', 'other', 'tool')).toBeNull();
+    expect(controller.messageContainingTool('a', 't', 'missing')).toBeNull();
+    expect(controller.assistantMessageForTurn('a', 't')).toBe(latest);
+    expect(controller.assistantMessageForTurn('a', 'other')).toBeNull();
+  });
+});
