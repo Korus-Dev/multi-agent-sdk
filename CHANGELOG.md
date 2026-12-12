@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.29.1 (2026-12-12)
 
 - Codex discards startup replies from a previous account after sign-out or an account switch. Signing out also clears the execution plan and history state.
 - Replayed or stale conversation revisions no longer repeat turn activity, including during recovery.
