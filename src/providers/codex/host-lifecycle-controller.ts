@@ -224,8 +224,8 @@ export class CodexHostLifecycleController {
     return this.resume(conversationId);
   }
 
-  resumeDuringBootstrap(conversationId: string): Promise<CodexSnapshot> {
-    return this.resume(conversationId);
+  resumeDuringBootstrap(conversationId: string, signal: AbortSignal): Promise<CodexSnapshot> {
+    return this.resume(conversationId, true, {}, 'resume', signal);
   }
 
   async ensureReady(
@@ -311,6 +311,7 @@ export class CodexHostLifecycleController {
     activate = true,
     loadOptions: CodexConversationLoadOptions = {},
     historyReason: 'load' | 'resume' = 'resume',
+    signal?: AbortSignal,
   ): Promise<CodexSnapshot> {
     const requestedHostOptions = { ...this.hostOptionsByThread.get(conversationId), ...loadOptions };
     const timingStarted = performance.now();
@@ -335,6 +336,7 @@ export class CodexHostLifecycleController {
       cwd: hostOptions.cwd,
       extensionContext: hostOptions.extensionContext,
     }, {}, hostOptions.mcpServers);
+    if (signal?.aborted) return this.host.getSnapshot();
     markTiming('extensions.ready');
     const historyItemsView = hostOptions.historyItemsView ?? this.options.historyItemsView ?? 'full';
     const loadingRuntime = this.host.createRuntime(conversationId, { historyLoading: true, error: null });
@@ -363,6 +365,7 @@ export class CodexHostLifecycleController {
           .then((result) => result.goal)
           .catch(() => null),
       ]);
+      if (signal?.aborted) return this.host.getSnapshot();
       markTiming('resume-and-goal.ready');
       if (response.thread.id !== conversationId) {
         throw new Error(`Codex thread/resume returned '${response.thread.id}' for requested thread '${conversationId}'`);
@@ -382,6 +385,7 @@ export class CodexHostLifecycleController {
       const catalogs = await this.catalog.loadConversationCatalogs(cwd);
       markTiming('permission-catalog.ready');
       const originalProjection = historyItemsView === 'full' ? await this.originalImages?.prepare(response.thread.id, response.thread.path) : undefined;
+      if (signal?.aborted) return this.host.getSnapshot();
       markTiming('original-images.ready');
       const changedTurns = loadingRuntime.turns.filter((turn) => initialTurns.get(turn.id) !== turn);
       const threadStatus = loadingRuntime.threadStatus !== initialStatus && loadingRuntime.threadStatus
@@ -456,6 +460,7 @@ export class CodexHostLifecycleController {
       markTiming('snapshot.cloned');
       return result;
     } catch (error) {
+      if (signal?.aborted) return this.host.getSnapshot();
       markTiming('resume.failed');
       this.host.patchRuntime(conversationId, { historyLoading: false, error: errorMessage(error) });
       throw error;

@@ -70,12 +70,14 @@ export class CodexHostCatalogController {
     return structuredClone(models);
   }
 
-  async loadModels(): Promise<void> {
+  async loadModels(signal?: AbortSignal): Promise<void> {
     this.host.patch({ modelCatalogStatus: 'loading' });
     this.emitModels([], 'loading');
     try {
-      this.applyModels(await this.requestModels(false), 'action');
+      const models = await this.requestModels(false);
+      if (!signal?.aborted) this.applyModels(models, 'action');
     } catch {
+      if (signal?.aborted) return;
       this.host.patch({ modelCatalogStatus: 'error', models: [] });
       this.emitModels([], 'error');
     }
@@ -151,10 +153,12 @@ export class CodexHostCatalogController {
     }
   }
 
-  async loadPermissionProfiles(): Promise<void> {
+  async loadPermissionProfiles(signal?: AbortSignal): Promise<void> {
     try {
       const profiles = await this.requestPermissionProfiles(this.cwd);
+      if (signal?.aborted) return;
       const requirements = (await this.client.request('configRequirements/read', undefined)).requirements;
+      if (signal?.aborted) return;
       const approvalPresets = approvalPresetsForProfiles(profiles, requirements);
       const preferred = this.host.preferredApprovalPreset();
       this.host.patch({
@@ -166,21 +170,24 @@ export class CodexHostCatalogController {
       });
       this.emitPermissions(this.cwd ?? null, profiles, approvalPresets);
     } catch {
+      if (signal?.aborted) return;
       this.host.patch({ permissionProfiles: [], approvalPresets: [], approvalPreset: null });
       this.emitPermissions(this.cwd ?? null, [], []);
     }
   }
 
-  async loadRateLimits(): Promise<void> {
+  async loadRateLimits(signal?: AbortSignal): Promise<void> {
     try {
       const rateLimits = hostRateLimits(
         await this.client.request('account/rateLimits/read', undefined),
       );
+      if (signal?.aborted) return;
       this.host.patch({ rateLimits });
       this.host.emitEvent('action', {
         type: 'rateLimits.changed', payload: { rateLimits: structuredClone(rateLimits) },
       });
     } catch {
+      if (signal?.aborted) return;
       this.host.patch({ rateLimits: null });
       this.host.emitEvent('action', { type: 'rateLimits.changed', payload: { rateLimits: null } });
     }

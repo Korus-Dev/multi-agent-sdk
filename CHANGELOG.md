@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Codex discards startup replies from a previous account after sign-out or an account switch. Signing out also clears the execution plan and history state.
+- Replayed or stale conversation revisions no longer repeat turn activity, including during recovery.
+- Restoring or syncing a session copies the supplied conversation identity. Editing saved data later cannot redirect a prompt.
+- Disabled Cursor steering rejects with `HarnessUnsupportedError` before loading a stored conversation.
+
 ## 0.29.0 (2026-11-24)
 
 - Antigravity tool rows preserve punctuation in native titles and commands. Identified MCP calls use the app's existing `presentToolCall` hook, and partial tool updates preserve earlier arguments and results.

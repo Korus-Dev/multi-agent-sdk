@@ -1,10 +1,29 @@
 import { expect, it, vi } from 'vitest';
 import { harnessForHost } from '../../src/internal';
+import { createScriptedHarness } from '../../src/testing';
 import type { ProviderContext } from '../../src/context';
 import type { ProviderDriver, ProviderEvent } from '../../src/driver';
 
 const first = { kind: 'cursor' as const, conversationId: 's1', folder: '/work' };
 const second = { kind: 'cursor' as const, conversationId: 's2', folder: '/work' };
+
+it.each(['restore', 'sync'])('keeps the conversation bound by %s when the caller reuses its saved data', async operation => {
+  const { harness, script } = createScriptedHarness('codex');
+  const context = { id: 'main', folder: '/work' };
+  const data = { kind: 'codex' as const, conversationId: 'first' };
+  try {
+    const session = operation === 'restore'
+      ? harness.restoreSession(context, { provider: 'codex', data, role: 'main' })
+      : harness.open(context);
+    if (operation === 'sync') harness.syncSession(session, { data });
+    data.conversationId = 'second';
+    expect(harness.getRefData(harness.getConversationRef(session)!).data.conversationId).toBe('first');
+    await harness.sendPrompt(session, 'Continue');
+    expect(script.calls('loadConversation')[0]?.args[0]).toMatchObject({ providerSession: { conversationId: 'first' } });
+    harness.syncSession(session, { data });
+    expect(harness.getSessionData(session).data.conversationId).toBe('second');
+  } finally { await harness.close(); }
+});
 
 it('lets the host app re-state a session\'s stored identity and folder so the provider can enforce its own checks', async () => {
   const seen: ProviderContext[] = [];

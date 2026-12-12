@@ -1,24 +1,41 @@
-import { expect, it, vi } from 'vitest';
-import { harnessForHost } from '../../src/internal';
-import type { ProviderDriver as NativeDriver, ProviderEvent as NativeEvent } from '../../src/driver';
-import type { HarnessEvent } from '../../src';
+import { expect, it, onTestFinished } from 'vitest';
+import { createScriptedHarness } from '../../src/testing';
 import { emptyCursorSnapshot } from '../../src/conversations/cursor-conversation-replica';
 
-it('surfaces a lost native frame and recovers only from a fresh native snapshot', async () => {
-  let deliver!: (event: NativeEvent) => void;
-  const native = { onEvent: (listener: typeof deliver) => { deliver = listener; return () => {}; }, close: vi.fn() } as unknown as NativeDriver<import('../../src/context').ProviderContext, NativeEvent>;
-  const driver = harnessForHost('cursor', native);
-  const session = driver.open({ id: 'tax', folder: '/ledger' });
-  const events: HarnessEvent[] = []; driver.onEvent(e => events.push(e));
-  const initial = emptyCursorSnapshot('tax', 'native-session');
-  const snapshot = (revision: number) => deliver({ type: 'cursor.conversationSnapshotChanged', provider: 'cursor', agentId: 'tax', payload: { revision, snapshot: initial } });
-  const started = (revision: number) => deliver({ type: 'cursor.conversationEventReceived', provider: 'cursor', agentId: 'tax', payload: { revision, event: { type: 'turn.started', agentId: 'tax', sessionId: 'native-session', turnId: 't', occurredAt: new Date().toISOString(), payload: { turn: { id: 't' } } } } });
-  snapshot(1); started(3);
-  // The frame's activity still follows, after the recovery it caused, so no turn's start or end goes missing.
-  expect(events.map(e => e.type).filter(type => type === 'recovery.required' || type === 'turn.started')).toEqual(['recovery.required', 'turn.started']);
-  expect(driver.readSession(session).busy).toBe(false);
-  snapshot(4); started(5); started(5);
-  expect(driver.readSession(session).busy).toBe(true);
-  expect(driver.readSession(session).turns).toHaveLength(1);
-  await driver.close();
+it('reports activity once per native revision, including while recovering from a gap', () => {
+  const { harness, script } = createScriptedHarness('cursor');
+  onTestFinished(() => harness.close());
+  const session = harness.open({ id: 'tax', folder: '/ledger' });
+  const activity: string[] = [];
+  harness.onEvent(({ type }) => {
+    if (type === 'recovery.required' || type.startsWith('turn.')) activity.push(type);
+  });
+  const base = { provider: 'cursor' as const, agentId: 'tax' };
+  const scope = { agentId: 'tax', sessionId: 'native-session', turnId: 't', occurredAt: new Date().toISOString() };
+  const snapshot = (revision: number) => script.emit({
+    ...base, type: 'cursor.conversationSnapshotChanged',
+    payload: { revision, snapshot: emptyCursorSnapshot(scope.agentId, scope.sessionId) },
+  });
+  const started = (revision: number) => script.emit({
+    ...base, type: 'cursor.conversationEventReceived',
+    payload: { revision, event: { ...scope, type: 'turn.started', payload: { turn: { id: 't' } } } },
+  });
+  const completed = () => script.emit({
+    ...base, type: 'cursor.conversationEventReceived',
+    payload: { revision: 6, event: { ...scope, type: 'turn.completed', payload: { turn: { id: 't', status: 'completed' } } } },
+  });
+
+  snapshot(1);
+  started(3); // Missing revision 2. Activity continues while the transcript waits for a fresh snapshot.
+  started(3);
+  expect(harness.readSession(session).busy).toBe(false);
+  snapshot(4);
+  started(5);
+  started(5);
+  expect(harness.readSession(session)).toMatchObject({ busy: true, turns: [{ id: 't' }] });
+  completed();
+  completed();
+  started(5);
+  expect(harness.readSession(session)).toMatchObject({ busy: false, turns: [{ id: 't', status: 'completed' }] });
+  expect(activity).toEqual(['recovery.required', 'turn.started', 'turn.started', 'turn.completed']);
 });

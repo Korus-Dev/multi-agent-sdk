@@ -20,7 +20,15 @@ const restored = nextHarness.restoreSession({ id: 'main', folder: projectFolder 
 await nextHarness.loadConversation(restored);
 ```
 
-Restoration binds identity. Loading reads the provider's current state. Sending to a restored session loads its conversation first, so a prompt, a steer or a continue never leaves a session that shows only the new turn: it shows the history as well. A conversation the app binds with `syncSession` is read the same way, and a failed read rejects the prompt before anything is sent. The SDK does not serialize your application, choose a JSON format, or retain durable attachment bytes. Restoration data includes provider IDs and paths: store it privately and associate it with the provider home it came from.
+`restoreSession` and `syncSession` copy the conversation identity. Editing the saved object later leaves the open session on its original conversation. When your app changes the stored binding, pass the new data explicitly.
+
+```ts
+nextHarness.syncSession(restored, { data: updatedSessionData.data });
+```
+
+Loading reads the provider's current state. A prompt, steer or continue on a restored or newly bound conversation loads its history first. If the read fails, the harness rejects the operation before sending anything.
+
+Restoration data includes provider IDs and paths. Store it privately and associate it with the provider home it came from. Your app owns serialization and storage, including durable copies of attachments.
 
 ### One name for the conversation
 

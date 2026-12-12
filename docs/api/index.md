@@ -74,6 +74,8 @@ Every session operation takes a handle owned by that harness. Every optional ope
 
 ## Capabilities
 
+Cursor offers steering when `cursor.steeringFallback` returns `true`. It interrupts the running turn and sends the instruction as a new turn. With the fallback disabled, `getCapabilities(session).steerPrompt` is false and `steerPrompt` rejects with `HarnessUnsupportedError` before loading a stored conversation.
+
 `getCapabilities(session)` says what the session's harness supports, in the same shape for every provider. Among the fields:
 
 | Field | Meaning |

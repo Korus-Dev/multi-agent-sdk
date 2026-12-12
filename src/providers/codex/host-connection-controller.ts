@@ -19,6 +19,7 @@ import type {
 import { CodexHostItemsController } from './host-items-controller';
 import { CodexHostLifecycleController } from './host-lifecycle-controller';
 import { errorMessage } from './host-prompts';
+import { initialHostSnapshot } from './host-runtime';
 import { CodexHostRuntimeController } from './host-runtime-controller';
 
 export interface CodexHostConnectionDependencies {
@@ -44,6 +45,7 @@ const SDK_RUNTIME_FEATURES = new Set([
 export class CodexHostConnectionController {
   private connectPromise: Promise<CodexSnapshot> | null = null;
   private hostBootstrapPromise: Promise<void> | null = null;
+  private bootstrapController?: AbortController;
   private bootstrappedAuthenticationKey: string | null = null;
 
   constructor(
@@ -91,11 +93,10 @@ export class CodexHostConnectionController {
           },
         });
         await this.enableSupportedRuntimeFeatures();
-        const authenticationChanged = await this.authentication.load('lifecycle');
-        if (authenticationChanged || this.authentication.blocksBootstrap()) {
-          await this.clearAuthenticatedHostData();
-        }
-        if (!this.authentication.blocksBootstrap()) await this.bootstrapHostData();
+        await this.authentication.load('lifecycle');
+        if (!this.authentication.pendingRefresh() && !this.authentication.blocksBootstrap()) await this.bootstrapHostData();
+        // A notification can replace the account while the first catalog is loading.
+        await this.authentication.pendingRefresh();
         this.host.patch({ status: 'ready', error: null });
         this.host.emitHostStatus('lifecycle');
         if (!this.authentication.blocksBootstrap()) this.catalog.schedulePluginRefresh();
@@ -155,28 +156,33 @@ export class CodexHostConnectionController {
       const pending = this.hostBootstrapPromise;
       return pending.then(() => this.bootstrapHostData(force));
     }
+    this.bootstrapController = new AbortController();
+    const { signal } = this.bootstrapController;
     const bootstrap = (async () => {
       await Promise.all([
-        this.catalog.loadModels(),
-        this.catalog.loadPermissionProfiles(),
-        this.catalog.loadRateLimits(),
-        this.conversations.load(),
+        this.catalog.loadModels(signal),
+        this.catalog.loadPermissionProfiles(signal),
+        this.catalog.loadRateLimits(signal),
+        this.conversations.load(signal),
       ]);
       const state = this.host.getState();
+      if (signal.aborted || state.authentication.status === 'loading') return;
       const activeConversation = state.activeConversationId
         ? state.conversations.find((conversation) => conversation.id === state.activeConversationId)
         : undefined;
       const conversationToResume = activeConversation
         ?? (this.options.autoSelectFirstConversation === false ? undefined : state.conversations[0]);
       if (conversationToResume && !this.runtimeState.get(conversationToResume.id)?.hydrated) {
-        await this.lifecycle.resumeDuringBootstrap(conversationToResume.id);
+        await this.lifecycle.resumeDuringBootstrap(conversationToResume.id, signal);
       }
+      if (signal.aborted) return;
       this.bootstrappedAuthenticationKey = authenticationKey;
       this.catalog.schedulePluginRefresh(force);
-    })();
+    })().catch(error => { if (!signal.aborted) throw error; });
     this.hostBootstrapPromise = bootstrap;
     void bootstrap.finally(() => {
       this.hostBootstrapPromise = null;
+      this.bootstrapController = undefined;
     }).catch(() => undefined);
     return bootstrap;
   }
@@ -295,9 +301,8 @@ export class CodexHostConnectionController {
     this.items.reset();
   }
 
-  async clearAuthenticatedHostData(): Promise<void> {
-    const pendingBootstrap = this.hostBootstrapPromise;
-    if (pendingBootstrap) await pendingBootstrap.catch(() => undefined);
+  clearAuthenticatedHostData(): void {
+    this.bootstrapController?.abort();
     this.approvals.denyAll();
     this.clientRequests.rejectAll('Codex account signed out');
     this.runtimeState.clear();
@@ -307,37 +312,7 @@ export class CodexHostConnectionController {
     this.items.reset();
     this.bootstrappedAuthenticationKey = null;
     this.catalog.reset(true);
-    this.host.patch({
-      conversations: [],
-      activeConversationId: null,
-      activeTurnId: null,
-      turns: [],
-      messages: [],
-      clientRequests: [],
-      answeredClientRequestIds: [],
-      approvals: [],
-      models: [],
-      modelCatalogStatus: 'notLoaded',
-      skills: [],
-      skillCatalogStatus: 'notLoaded',
-      plugins: [],
-      pluginCatalogStatus: 'notLoaded',
-      permissionProfiles: [],
-      approvalPresets: [],
-      approvalPreset: null,
-      selectedModelId: null,
-      selectedReasoningEffort: null,
-      selectedServiceTier: null,
-      planMode: false,
-      contextUsage: null,
-      goal: null,
-      turnGitDiff: null,
-      threadStatus: null,
-      rateLimits: null,
-      queuedPrompts: [],
-      busy: false,
-      historyLoading: false,
-      error: null,
-    });
+    const { status, authentication } = this.host.getState();
+    this.host.patch({ ...initialHostSnapshot(authentication), status });
   }
 }

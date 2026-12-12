@@ -1,4 +1,5 @@
 import { validateMcpPolicy } from '../../mcp-policy';
+import { HarnessUnsupportedError } from '../../errors';
 import type { ProviderContext, ProviderDriver, ProviderEvent, HarnessPromptScope, ProviderScopedPromptInput, ProviderScopedPromptResult } from '../../driver';
 import type { PromptPart } from '../../core/prompt-content';
 import type { CursorSessionOptions } from './session';
@@ -197,9 +198,11 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
     if (session && session.sessionId !== scopedSession.conversationId) throw new Error('Cursor execution session changed.');
     await this.releaseConversation(agent.id);
   }
-  async steerPrompt(agent: Context, prompt: string, options?: SendPromptOptions) {
+  get steerPrompt() {
+    return this.getCapabilities().steerPrompt ? this.steerWithFallback : undefined;
+  }
+  private async steerWithFallback(agent: Context, prompt: string, options?: SendPromptOptions) {
     const agentId = agent.id;
-    if (!this.getCapabilities().steerPrompt) throw new Error('Cursor prompt steering fallback is disabled.');
     if (this.steering.has(agent.id)) throw new Error('Finish the current Cursor steering operation first.');
     const session = this.sessions.get(agent.id);
     if (agent.provider !== this.provider || agent.providerSession?.kind !== this.provider || !session || session.isClosed || session.sessionId !== agent.providerSession.conversationId) throw new Error('Cursor steering requires the saved running session.');
@@ -209,7 +212,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
     const generation = this.generations.get(agentId) ?? 0, identity = this.observedIdentity, folder = agent.folder;
     const scope = this.executionScopes.get(agentId);
     const assertIdentity = () => {
-      if (!this.getCapabilities().steerPrompt) throw new Error('Cursor prompt steering fallback is disabled.');
+      if (!this.getCapabilities().steerPrompt) throw new HarnessUnsupportedError('Steering');
       if (this.closed || session.isClosed || this.sessions.get(agentId) !== session || generation !== (this.generations.get(agentId) ?? 0) || identity !== this.observedIdentity) throw new Error('Cursor steering session was released or its identity changed.');
       if (agent.id !== agentId || agent.provider !== this.provider || agent.providerSession?.kind !== this.provider || agent.providerSession.conversationId !== session.sessionId || agent.folder !== folder || path.resolve(this.workingDirectory(agent)) !== path.resolve(session.cwd)) throw new Error('Cursor steering conversation identity or workspace changed.');
       if (!sameScope(this.executionScopes.get(agentId), scope)) throw new Error('Cursor steering scope changed.');

@@ -34,6 +34,8 @@ type Binding = {
   context: ProviderContext;
   state: SessionState;
   project: HarnessProjection;
+  /** Native frames can still report activity while the replica awaits a fresh snapshot. */
+  frameRevision?: number;
   recovery?: boolean;
   /** The last published revision and what it contained, to send the next change as a patch. */
   revision: number;
@@ -216,10 +218,17 @@ export abstract class ProviderHarness<P extends HarnessProvider = HarnessProvide
     const session = event.agentId ? this.byId.get(event.agentId) : undefined;
     if (!session) { this.publish(event, session); return; }
     const b = this.get(session);
-    const snapshotFrame = event.type.endsWith('.conversationSnapshotChanged');
-    if (!b.recovery || snapshotFrame) {
+    if (isConversationFrame(event)) {
+      const { revision } = event.payload;
+      const previous = b.frameRevision;
+      if (typeof revision !== 'number' || (previous !== undefined && revision <= previous)) return;
+      b.frameRevision = revision;
+      const snapshot = 'snapshot' in event.payload;
       try {
-        const state = b.project(event);
+        if (!snapshot && !b.recovery && previous !== undefined && revision !== previous + 1) {
+          throw new Error('Conversation event gap; reload the native conversation.');
+        }
+        const state = b.recovery && !snapshot ? undefined : b.project(event);
         if (state) {
           b.recovery = false; b.state = { ...b.state, ...structuredClone(state) };
           // A provider without a pending-request snapshot list prunes requests only on native answered evidence.
@@ -358,8 +367,10 @@ export abstract class ProviderHarness<P extends HarnessProvider = HarnessProvide
     return { ...admission, ...(result.cleared === undefined ? {} : { cleared: result.cleared }) };
   }
   async steerPrompt(session: Session, prompt: string, options?: Parameters<Harness['steerPrompt']>[2]) {
+    const binding = this.interactive(session);
+    if (!this.native.steerPrompt) unavailable('Steering');
     await this.readFirst(session);
-    const turnId = this.get(session).state.activeTurnId;
+    const turnId = binding.state.activeTurnId;
     const admission = (async () => this.admitted(session, await (this.native.steerPrompt?.(this.interactive(session).context, prompt, options) ?? unavailable('Steering'))))();
     this.steers.set(session, { turnId, admission });
     try { return await admission; } finally { if (this.steers.get(session)?.admission === admission) this.steers.delete(session); }
@@ -421,7 +432,7 @@ export abstract class ProviderHarness<P extends HarnessProvider = HarnessProvide
     return structuredClone({ provider: this.provider, data, defaults: this.context(binding.context).defaults, role: binding.kind, ...(parentId ? { parentId } : {}) });
   }
   restoreSession(context: HarnessContext, saved: Parameters<Harness['restoreSession']>[1]) {
-    const data = this.validate(saved, 'session');
+    const data = structuredClone(this.validate(saved, 'session'));
     if (saved.role !== undefined && saved.role !== 'main' && saved.role !== 'scope') throw new Error('Invalid persisted session role.');
     const parent = saved.role === 'scope' ? this.byId.get(saved.parentId ?? '') : undefined;
     if (saved.role === 'scope' && (!parent || this.get(parent).kind !== 'main')) throw new Error('Restore the main scope parent first.');
@@ -535,13 +546,14 @@ export abstract class ProviderHarness<P extends HarnessProvider = HarnessProvide
   }
   syncSession(session: Session, state: Parameters<Harness['syncSession']>[1]) {
     const b = this.get(session);
-    if (state.data) this.validate({ provider: this.provider, data: state.data }, 'session');
-    if (state.data !== undefined) b.cleared = state.data === null && (b.cleared || Boolean(b.context.providerSession));
     if (state.data !== undefined) {
+      const data = structuredClone(state.data);
+      if (data) this.validate({ provider: this.provider, data }, 'session');
       const previous = b.context.providerSession;
-      b.context.providerSession = state.data ?? undefined;
-      if (state.data === null) b.unread = false;
-      else if (state.data.conversationId !== previous?.conversationId) b.unread = true;
+      b.cleared = data === null && (b.cleared || Boolean(previous));
+      b.context.providerSession = data ?? undefined;
+      if (data === null) b.unread = false;
+      else if (data.conversationId !== previous?.conversationId) b.unread = true;
     }
     if (state.folder !== undefined) b.context.folder = state.folder;
     if (state.name !== undefined) b.context.name = state.name;

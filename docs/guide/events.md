@@ -31,6 +31,8 @@ Session and provider updates such as `conversation.settingsUpdated` and `agent.c
 
 Sending a prompt and finishing a turn are separate: `sendPrompt` resolves when the provider accepts the prompt. Follow the turn with `run`, or match `turn.completed` against the admission's `turnId`.
 
+The harness ignores repeated and older native conversation revisions. After a gap, it emits `recovery.required` and continues reporting new activity once per revision while the transcript awaits a fresh snapshot.
+
 Unknown usage, model, token, request and cost information stays unknown. Do not treat missing accounting as zero.
 
 Use `harness.getCapabilities(session)` to decide which actions to offer. An operation a provider does not support rejects with `HarnessUnsupportedError`.

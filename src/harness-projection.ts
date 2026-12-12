@@ -1,10 +1,10 @@
 import { requestFromClientRequest } from './conversations/agent-request';
-import type { ProviderEvent } from './contracts/events';
+import type { ConversationFrame } from './contracts/events';
 import type { ClientRequest } from './contracts';
 import type { SessionState } from './consumer-types';
 
 /** Turns one session's native conversation events into session state. */
-export type HarnessProjection = (event: ProviderEvent) => Partial<SessionState> | undefined;
+export type HarnessProjection = (event: ConversationFrame) => Partial<SessionState> | undefined;
 
 /** How a harness keeps its native conversation replica. */
 export type ReplicaSpec<Replica> = {
@@ -14,26 +14,19 @@ export type ReplicaSpec<Replica> = {
   label: string;
   create(snapshot: never): Replica;
   apply(replica: Replica, event: never): void;
-  state(replica: Replica, event: ProviderEvent): Partial<SessionState> | undefined;
+  state(replica: Replica, event: ConversationFrame): Partial<SessionState> | undefined;
 };
 
-/** A revision-checked projection over one native replica. Transcript semantics stay with the provider. */
+/** Projects accepted frames through the provider's own transcript replica. */
 export function replicaProjection<Replica>(spec: ReplicaSpec<Replica>): HarnessProjection {
   let replica: Replica | undefined;
-  let revision: number | undefined;
   return event => {
-    const payload = event.payload as Record<string, unknown>;
-    if (!('revision' in payload) || typeof payload.revision !== 'number') return;
-    const nextRevision = payload.revision;
-    if (revision !== undefined && nextRevision <= revision) return;
-    const snapshotFrame = 'snapshot' in payload;
-    if (!snapshotFrame && revision !== undefined && nextRevision !== revision + 1) throw new Error('Conversation event gap; reload the native conversation.');
-    if (event.type === spec.snapshotEvent) replica = spec.create(payload.snapshot as never);
-    else if (event.type === spec.conversationEvent) {
+    const { payload } = event;
+    if (event.type === spec.snapshotEvent && 'snapshot' in payload) replica = spec.create(payload.snapshot as never);
+    else if (event.type === spec.conversationEvent && 'event' in payload) {
       if (!replica) throw new Error(`Load a ${spec.label} snapshot before applying events.`);
       spec.apply(replica, payload.event as never);
     } else return;
-    revision = nextRevision;
     return replica ? spec.state(replica, event) : undefined;
   };
 }

@@ -144,11 +144,12 @@ export class CodexHostConversationsController {
     return this.load();
   }
 
-  async load(): Promise<CodexSnapshot> {
+  async load(signal?: AbortSignal): Promise<CodexSnapshot> {
     const conversations = reuseUnchangedItems(
       this.host.getState().conversations,
       await this.requestConversations({ limit: this.conversationLimit }),
     );
+    if (signal?.aborted) return this.host.getSnapshot();
     this.host.patch({ conversations });
     this.host.schedulePluginRefresh(true);
     for (const summary of conversations) this.host.emitSummaryUpserted(summary, 'listed', 'action');

@@ -11,13 +11,14 @@ import { errorMessage } from './host-prompts';
 
 export type CodexHostAuthenticationDependencies = {
   bootstrapHostData(force?: boolean): Promise<void>;
-  clearAuthenticatedHostData(): Promise<void>;
+  clearAuthenticatedHostData(): void;
   getSnapshot(): CodexSnapshot;
   patchAuthentication(patch: Partial<CodexAuthenticationState>, origin: EventOrigin): void;
   reportError(error: unknown): void;
 };
 
 export class CodexHostAuthenticationController {
+  private accountReadRevision = 0;
   private accountRefreshPromise: Promise<CodexSnapshot> | null = null;
   private accountRefreshRequested = false;
   private accountRefreshForceBootstrap = false;
@@ -136,10 +137,7 @@ export class CodexHostAuthenticationController {
       login: { status: 'idle', loginId: null, authUrl: null, error: null },
     }, 'action');
     this.activeChatGptDeviceCodeLogin = null;
-    const authenticationChanged = await this.load('action');
-    if (authenticationChanged || this.blocksBootstrap()) {
-      await this.host.clearAuthenticatedHostData();
-    }
+    await this.load('action');
     if (!this.blocksBootstrap()) await this.host.bootstrapHostData(true);
     return this.host.getSnapshot();
   }
@@ -159,10 +157,7 @@ export class CodexHostAuthenticationController {
         this.accountRefreshRequested = false;
         this.accountRefreshForceBootstrap = false;
         try {
-          const authenticationChanged = await this.load(refreshOrigin);
-          if (authenticationChanged || this.blocksBootstrap()) {
-            await this.host.clearAuthenticatedHostData();
-          }
+          await this.load(refreshOrigin);
           if (!this.blocksBootstrap()) {
             await this.host.bootstrapHostData(refreshForceBootstrap);
           }
@@ -181,10 +176,12 @@ export class CodexHostAuthenticationController {
   }
 
   async load(origin: EventOrigin): Promise<boolean> {
+    const revision = ++this.accountReadRevision;
     const previousAuthenticationIdentityKey = this.lastLoadedAuthenticationIdentityKey;
     this.host.patchAuthentication({ status: 'loading', error: null }, origin);
     try {
       const response = await this.client.request('account/read', { refreshToken: false });
+      if (revision !== this.accountReadRevision) return false;
       const account = response.account ? hostAccount(response.account) : null;
       const authentication = {
         ...this.host.getSnapshot().authentication,
@@ -192,13 +189,16 @@ export class CodexHostAuthenticationController {
         requiresOpenaiAuth: response.requiresOpenaiAuth,
       };
       const authenticationIdentityKey = hostAuthenticationIdentityKey(authentication);
+      const changed = previousAuthenticationIdentityKey !== null && previousAuthenticationIdentityKey !== authenticationIdentityKey;
+      // A listener must never see the new identity alongside the previous account's data.
+      if (changed || (account === null && response.requiresOpenaiAuth)) this.host.clearAuthenticatedHostData();
+      this.lastLoadedAuthenticationIdentityKey = authenticationIdentityKey;
       this.host.patchAuthentication({
         status: 'loaded', account, requiresOpenaiAuth: response.requiresOpenaiAuth, error: null,
       }, origin);
-      this.lastLoadedAuthenticationIdentityKey = authenticationIdentityKey;
-      return previousAuthenticationIdentityKey !== null
-        && previousAuthenticationIdentityKey !== authenticationIdentityKey;
+      return changed;
     } catch (error) {
+      if (revision !== this.accountReadRevision) return false;
       this.host.patchAuthentication({ status: 'error', error: errorMessage(error) }, origin);
       throw error;
     }

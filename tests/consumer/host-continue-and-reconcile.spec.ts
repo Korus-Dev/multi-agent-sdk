@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { harnessForHost } from '../../src/internal';
 import type { ProviderContext } from '../../src/context';
 import type { ProviderDriver, ProviderEvent } from '../../src/driver';
-import { HarnessUnsupportedError } from '../../src';
+import { createHarness, HarnessUnsupportedError } from '../../src';
 
 const data = { kind: 'cursor' as const, conversationId: 's1', folder: '/work' };
 const base = { onEvent: () => () => {}, getCapabilities: () => ({}), close: vi.fn(async () => {}) };
@@ -10,6 +10,19 @@ const open = (native: object) => {
   const harness = harnessForHost('cursor', { ...base, ...native } as unknown as ProviderDriver<ProviderContext, ProviderEvent>);
   return { harness, session: harness.restoreSession({ id: 'main', folder: '/work' }, { provider: 'cursor', data, role: 'main' }) };
 };
+
+it('reports disabled Cursor steering before trying to open a stored conversation', async () => {
+  const command = vi.fn(() => null);
+  const harness = createHarness('cursor', { client: { name: 'test' }, cursor: { command } });
+  try {
+    const session = harness.open({ id: 'main', folder: '/work' });
+    expect(harness.getCapabilities(session).steerPrompt).toBe(false);
+    await expect(harness.steerPrompt(session, 'Next')).rejects.toBeInstanceOf(HarnessUnsupportedError);
+    harness.syncSession(session, { data });
+    await expect(harness.steerPrompt(session, 'Next')).rejects.toMatchObject({ code: 'unsupported', operation: 'Steering' });
+    expect(command).not.toHaveBeenCalled();
+  } finally { await harness.close(); }
+});
 
 it('continues an interrupted turn and reports the new active turn', async () => {
   const continueInterruptedTurn = vi.fn(async () => ({ providerSession: data, activeTurnId: 'turn-2' }));

@@ -3,7 +3,7 @@ import { CodexAppServerClient, type CodexRequestSettledInfo, type v2 } from '@ko
 import { CodexHost, type CodexHostOptions } from '../../src/providers/codex';
 import type { HarnessDiagnostic } from '../../src/diagnostics';
 import type { CodexEvent } from '../../src/internal';
-import { configRequirements, MockCodexAppServer, deferred, pluginSummary, resumeResponse, thread, turn } from './helpers/host-fixture';
+import { configRequirements, MockCodexAppServer, deferred, pluginSummary, resumeResponse, testModel, thread, turn } from './helpers/host-fixture';
 import type { MockCodexAppServerHandlers } from './helpers/mock-codex-app-server';
 
 function connection(
@@ -191,6 +191,11 @@ describe('CodexHost', () => {
     expect(host.conversation('thread-existing')).not.toBe(previous);
     expect(host.getSnapshot()).toMatchObject({ authentication: { account: { email: account.email } }, queuedPrompts: [], planMode: false });
 
+    transport.emitNotification('turn/plan/updated', {
+      threadId: 'thread-existing', turnId: 'turn-history', explanation: 'Private plan',
+      plan: [{ step: 'Review drafts', status: 'completed' }],
+    });
+    expect(host.getSnapshot()).toMatchObject({ executionPlan: { turnId: 'turn-history' }, historyState: { fullyLoaded: true } });
     transport.fail(new Error('restart'));
     account = null;
     await host.connect();
@@ -201,6 +206,7 @@ describe('CodexHost', () => {
       models: [], modelCatalogStatus: 'notLoaded', skills: [], skillCatalogStatus: 'notLoaded',
       plugins: [], pluginCatalogStatus: 'notLoaded', approvalPresets: [], approvalPreset: null,
       permissionProfiles: [], selectedModelId: null, selectedReasoningEffort: null, selectedServiceTier: null,
+      executionPlan: null, historyState: { fullyLoaded: false, hasOlder: false },
       planMode: false, busy: false, historyLoading: false, error: null,
     });
     expect(transport.requests('thread/list')).toHaveLength(2);
@@ -253,39 +259,102 @@ describe('CodexHost', () => {
     expect(transport.start).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])('handles an account update during startup (signed out: %s)', async signedOut => {
+  it('ignores the initial account read if a newer notification already signed out', async () => {
+    const initial = deferred<v2.GetAccountResponse>();
+    const signedOut = { workspaceRouting: null, account: null, requiresOpenaiAuth: true };
+    let reads = 0;
+    const { host, transport } = connection({ 'account/read': () => ++reads === 1 ? initial.promise : signedOut });
+    const connecting = host.connect();
+    await vi.waitFor(() => expect(reads).toBe(1));
+    transport.emitNotification('account/updated', { authMode: null, planType: null });
+    await vi.waitFor(() => expect(host.getSnapshot().authentication.status).toBe('loaded'));
+    initial.resolve({ ...signedOut, account: { type: 'apiKey' } });
+    await expect(connecting).resolves.toMatchObject({ status: 'ready', authentication: { account: null }, conversations: [] });
+    expect(transport.requests('thread/list')).toHaveLength(0);
+  });
+
+  it.each([
+    ['unchanged', false], ['signed out', false], ['signed out', true], ['switched', true],
+  ] as const)('uses the current account during startup (%s, auto-select %s)', async (change, autoSelectFirstConversation) => {
     const listing = deferred<v2.ThreadListResponse>();
     const started = deferred<void>();
     let account: v2.Account | null = { type: 'apiKey' };
     const { host, transport } = connection({
       'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
-      'thread/list': () => { started.resolve(); return listing.promise; },
-    }, { autoSelectFirstConversation: false });
+      'model/list': async () => {
+        await listing.promise;
+        return { data: [testModel('test', 'test', true)], nextCursor: null };
+      },
+      'permissionProfile/list': async () => {
+        await listing.promise;
+        return { data: [{ id: ':workspace', description: null, allowed: true }], nextCursor: null };
+      },
+      'thread/list': () => {
+        if (account?.type === 'chatgpt') return threadList('fresh');
+        started.resolve();
+        return listing.promise;
+      },
+    }, { autoSelectFirstConversation });
     const notifications: CodexEvent[] = [];
+    const listed: string[] = [];
     onTestFinished(host.onEvent(event => {
       if (event.type === 'authentication.changed' && event.origin === 'notification') notifications.push(event);
+      if (event.type === 'conversation.summaryUpserted' && event.payload.reason === 'listed') listed.push(event.conversationId);
     }));
 
     const connecting = host.connect();
     await started.promise;
-    if (signedOut) account = null;
-    transport.emitNotification('account/updated', { authMode: signedOut ? null : 'apikey', planType: null });
+    if (change === 'signed out') account = null;
+    if (change === 'switched') account = { type: 'chatgpt', email: 'next@example.test', planType: 'pro', workspaceName: null };
+    transport.emitNotification('account/updated', {
+      authMode: !account ? null : account.type === 'chatgpt' ? 'chatgpt' : 'apikey',
+      planType: account?.type === 'chatgpt' ? account.planType : null,
+    });
     try {
       await vi.waitFor(() => expect(notifications.at(-1)?.payload).toStrictEqual({
         authentication: {
-          status: 'loaded', account, requiresOpenaiAuth: true, error: null,
+          status: 'loaded', account: account?.type === 'chatgpt' ? { type: 'chatgpt', email: account.email, planType: account.planType } : account,
+          requiresOpenaiAuth: true, error: null,
           login: { status: 'idle', loginId: null, authUrl: null, error: null },
         },
       }));
     } finally {
       listing.resolve(threadList('old'));
-      await connecting;
     }
+    const connected = await connecting;
+    const expected = change === 'signed out' ? [] : [change === 'switched' ? 'fresh' : 'old'];
+    expect(connected.status).toBe('ready');
+    expect(connected.conversations.map(t => t.id)).toEqual(expected);
+    expect(connected.activeConversationId).toBe(change === 'switched' ? 'fresh' : null);
+    if (change === 'signed out') expect(connected).toMatchObject({ messages: [], models: [], permissionProfiles: [] });
+    expect(listed).toEqual(expected);
+    expect(transport.requests('thread/list')).toHaveLength(change === 'switched' ? 2 : 1);
+    expect(transport.requests('thread/resume').map(r => r.params.threadId)).toEqual(autoSelectFirstConversation ? expected : []);
+  });
 
-    // The notification's account refresh can finish after connect() resolves.
-    await vi.waitFor(() => expect(host.getSnapshot().conversations.map(t => t.id)).toEqual(signedOut ? [] : ['old']));
-    expect(transport.requests('thread/list')).toHaveLength(1);
-    expect(transport.requests('thread/resume')).toHaveLength(0);
+  it('discards a startup resume that arrives after sign-out without publishing its history', async () => {
+    const resume = deferred<v2.ThreadResumeResponse>();
+    let account: v2.Account | null = { type: 'apiKey' };
+    const { host, transport } = connection({
+      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'thread/resume': () => resume.promise,
+    });
+    const histories: string[] = [];
+    onTestFinished(host.onEvent(event => {
+      if (event.type === 'conversation.historyReplaced') histories.push(event.conversationId);
+    }));
+    const connecting = host.connect();
+    await vi.waitFor(() => expect(transport.requests('thread/resume')).toHaveLength(1));
+    account = null;
+    transport.emitNotification('account/updated', { authMode: null, planType: null });
+    await vi.waitFor(() => expect(host.getSnapshot().authentication).toMatchObject({ status: 'loaded', account: null }));
+    const signedOut = host.getSnapshot();
+    resume.resolve(resumeResponse(thread('thread-existing', true)));
+    const connected = await connecting;
+    for (const state of [signedOut, connected]) {
+      expect(state).toMatchObject({ activeConversationId: null, historyLoading: false, messages: [], conversations: [], models: [] });
+    }
+    expect(histories).toEqual([]);
   });
 
   it('honors a second forced refresh without resuming an already loaded conversation', async () => {
