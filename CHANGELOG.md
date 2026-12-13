@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.2 (2026-12-13)
+
+- Codex mid-turn updates (`send_message_to_user_async`) appear as assistant text in live conversations and saved history, without an extra tool row or reply box. Structured questions still accept answers.
+
 ## 0.29.1 (2026-12-12)
 
 - Codex discards startup replies from a previous account after sign-out or an account switch. Signing out also clears the execution plan and history state.
