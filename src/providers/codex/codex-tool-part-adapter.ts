@@ -52,8 +52,17 @@ export function codexToolPartFileActivities(
   });
 }
 
+/**
+ * Codex tools that tell the person something while the turn goes on. What they carry reaches the conversation as the
+ * agent's own text, so the call that delivered it is not a tool row.
+ */
+export const codexUserMessageTools: ReadonlySet<string> = new Set(['send_message_to_user_async']);
+
 export function codexThreadItemToToolPart(item: unknown, options: CodexToolPartAdapterOptions = {}): ToolPart | null {
   if (!isRecord(item) || typeof item.id !== 'string') {
+    return null;
+  }
+  if (item.type === 'dynamicToolCall' && typeof item.tool === 'string' && codexUserMessageTools.has(item.tool)) {
     return null;
   }
 

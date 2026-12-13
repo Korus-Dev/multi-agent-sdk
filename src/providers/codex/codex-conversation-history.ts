@@ -341,27 +341,17 @@ export function codexItemToQuestionPart(
   item: Extract<v2.ThreadItem, { type: 'agentMessage' }>,
   historical = false,
 ): ConversationMessageQuestionPart | null {
+  // An async agent message with no questions is something the agent tells the person (`send_message_to_user_async`): it
+  // stays the agent's text. Only a message that carries questions asks something.
   if (item.delivery !== 'async') return null;
-  const structuredQuestions = item.questions ?? [];
-  const questions = structuredQuestions.length > 0
-    ? structuredQuestions.map((question, index) => ({
-        id: JSON.stringify(['request_user_input_async', item.id, index]),
-        header: question.title,
-        question: question.title,
-        isOther: true,
-        isSecret: false,
-        options: question.options?.map((label) => ({ label, description: '' })) ?? null,
-      }))
-    : item.text.trim()
-      ? [{
-          id: item.id,
-          header: 'Question',
-          question: item.text,
-          isOther: true,
-          isSecret: false,
-          options: null,
-        }]
-      : [];
+  const questions = (item.questions ?? []).map((question, index) => ({
+    id: JSON.stringify(['request_user_input_async', item.id, index]),
+    header: question.title,
+    question: question.title,
+    isOther: true,
+    isSecret: false,
+    options: question.options?.map((label) => ({ label, description: '' })) ?? null,
+  }));
   if (questions.length === 0) return null;
   const request: Extract<ClientRequest, { kind: 'ask_user' }> = {
     id: `async-question:${item.id}`,

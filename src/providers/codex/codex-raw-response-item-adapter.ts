@@ -1,6 +1,6 @@
 import type { ResponseItem } from '@korus-dev/codex-sdk';
 import type { ConversationMessageToolPart, ConversationMessageToolPartUpdate } from '../../core/codex-host';
-import { codexThreadItemToToolPart, rawOutputToToolPartUpdate } from './codex-tool-part-adapter';
+import { codexThreadItemToToolPart, codexUserMessageTools, rawOutputToToolPartUpdate } from './codex-tool-part-adapter';
 
 type AdaptedRawResponseItemEvent =
   | { type: 'item.started' | 'item.completed'; payload: { toolPart: ConversationMessageToolPart } }
@@ -21,6 +21,7 @@ export function rawResponseItemToEvent(item: ResponseItem): AdaptedRawResponseIt
   }
 
   if (item.type === 'function_call') {
+    if (typeof item.name === 'string' && codexUserMessageTools.has(item.name)) return null;
     const toolPart = codexThreadItemToToolPart(functionCallToThreadItem(item))!;
 
     return {

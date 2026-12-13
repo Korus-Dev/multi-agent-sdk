@@ -8,6 +8,7 @@ import {
   codexItemToToolPart,
 } from './codex-conversation-history';
 import { rawResponseItemToEvent } from './codex-raw-response-item-adapter';
+import { codexUserMessageTools } from './codex-tool-part-adapter';
 import type { HostEventInput } from './host-events';
 import {
   conversationTurn,
@@ -62,6 +63,8 @@ export type CodexHostItemsDependencies = {
 export class CodexHostItemsController {
   private readonly commandOutputForwardItemIds = new Set<string>();
   private readonly fileActivityKeys = new Set<string>();
+  /** Calls of tools that tell the person something: their text is the agent's message, so their output shows nothing either. */
+  private readonly userMessageCallKeys = new Set<string>();
   // app-server emits exitedReviewMode first, followed by a final agentMessage
   // rendered from the same ReviewOutputEvent. Full history retains only the
   // review-mode item, so it is the canonical host representation.
@@ -72,6 +75,7 @@ export class CodexHostItemsController {
   reset(): void {
     this.commandOutputForwardItemIds.clear();
     this.fileActivityKeys.clear();
+    this.userMessageCallKeys.clear();
     this.reviewOutputByTurn.clear();
   }
 
@@ -82,6 +86,9 @@ export class CodexHostItemsController {
     }
     for (const key of this.fileActivityKeys) {
       if (key.startsWith(prefix)) this.fileActivityKeys.delete(key);
+    }
+    for (const key of this.userMessageCallKeys) {
+      if (key.startsWith(prefix)) this.userMessageCallKeys.delete(key);
     }
     for (const key of this.reviewOutputByTurn.keys()) {
       if (key.startsWith(prefix)) this.reviewOutputByTurn.delete(key);
@@ -169,6 +176,12 @@ export class CodexHostItemsController {
   applyRawResponseItem(params: v2.RawResponseItemCompletedNotification): void {
     const runtime = this.host.requireRuntime(params.threadId);
     this.host.markRuntimeTurnActive(runtime, params.turnId);
+    const raw: unknown = params.item;
+    if (isRecord(raw) && typeof raw.call_id === 'string') {
+      const key = threadItemKey(params.threadId, raw.call_id);
+      if (raw.type === 'function_call' && typeof raw.name === 'string' && codexUserMessageTools.has(raw.name)) this.userMessageCallKeys.add(key);
+      if (raw.type === 'function_call_output' && this.userMessageCallKeys.has(key)) return;
+    }
     const event = rawResponseItemToEvent(params.item);
     if (!event) return;
     if (event.type === 'item.updated') {
