@@ -24,6 +24,7 @@ function isMessagePart(value: unknown): boolean {
     case 'text':
       return typeof value.text === 'string' &&
         optional(value, 'itemId', isString) &&
+        optional(value, 'deliveredAt', isString) &&
         optional(value, 'phase', (candidate) => includes(['commentary', 'partial_answer', 'final_answer'], candidate));
     case 'tool':
       return typeof value.id === 'string' &&

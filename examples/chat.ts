@@ -19,7 +19,14 @@ try {
   }
   const { status, error, messages } = await run.result;
   for (const message of messages) {
-    if (message.role === 'assistant') console.log(message.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'));
+    if (message.role !== 'assistant') continue;
+    for (const part of message.parts) {
+      if (part.type !== 'text') continue;
+      const time = part.phase === 'partial_answer' && part.deliveredAt
+        ? new Date(part.deliveredAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        : undefined;
+      console.log(time ? `${part.text}  ${time}` : part.text);
+    }
   }
   if (status !== 'completed') { console.error(error?.message ?? `Turn ${status}.`); process.exitCode = 1; }
 } finally {

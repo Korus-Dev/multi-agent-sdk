@@ -84,7 +84,7 @@ Cursor offers steering when `cursor.steeringFallback` returns `true`. It interru
 | `folderScopedConversations` | Whether conversations belong to a working folder, so their references carry a `folder`. |
 | `subagentTranscripts` | `'inline'`, `'separate'` or `'none'`: where a subagent's transcript can be read. |
 | `login` | The managed login methods `authenticate` can start. |
-| `workPhases` | The harness states each text part's work phase (`commentary` or `final_answer`). Where it is absent, text carries no phase and an app groups a turn's work itself, for example by its start time and duration. |
+| `workPhases` | Text parts can carry `commentary` for progress, `partial_answer` for a reply during a turn, or `final_answer` for a closing answer. When phases are absent, the app groups the turn's work itself. A text part's optional `deliveredAt` is the ISO 8601 UTC time the harness reported for that reply. |
 | `turnHistory` | Turns can arrive as summaries, and `loadTurnHistory` loads one turn's full items. |
 
 Antigravity exposes parent-side `spawnAgent` calls through `subagent.operationChanged`. It discovers child identities and statuses independently from the provider's local records. `subagentRef(parent, childId)` addresses a registered child for read-only transcript access.

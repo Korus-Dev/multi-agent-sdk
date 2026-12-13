@@ -483,7 +483,7 @@ export class CodexHostAdapter<Context extends Agent = Agent> {
         throw new Error(`Scoped execution was ${status}.`);
       }
       return {
-        text: assistantTurnText(snapshot.messages, targetTurnId),
+        text: completedFinalAnswer,
         session: { kind: 'codex', conversationId: conversationId },
       };
     } finally {
@@ -1887,12 +1887,15 @@ function conversationSummary(
   };
 }
 
-
 function sessionFinalAnswerText(messages: readonly ConversationMessage[], turnId: string): string {
-  return finalAnswerText(messages.filter(message => message.status === 'complete'), turnId);
+  // Only unphased text is eligible for the legacy last-text fallback. A mid-turn
+  // reply or progress note cannot turn an interrupted scope into a success.
+  const completed = messages.filter(message => message.turnId === turnId && message.status === 'complete');
+  return finalAnswerText(completed.map(message => ({
+    ...message,
+    parts: message.parts.filter(part => part.type !== 'text' || !part.phase || part.phase === 'final_answer'),
+  })), turnId);
 }
-
-
 
 function subagentStatusFromTurn(
   status: Extract<CodexConversationEvent, { type: 'turn.completed' }>['payload']['status'],
@@ -2253,15 +2256,4 @@ function isClientConversationEvent(event: CodexConversationEvent): boolean {
     default:
       return true;
   }
-}
-
-function assistantTurnText(messages: readonly ConversationMessage[], turnId: string): string {
-  const assistantMessages = messages.filter((message) => (
-    message.role === 'assistant' && message.turnId === turnId
-  ));
-  const finalText = sessionFinalAnswerText(messages, turnId);
-  if (finalText) return finalText;
-  return assistantMessages.flatMap((message) => message.parts.flatMap((part) => (
-    part.type === 'text' ? [part.text] : []
-  ))).join('\n').trim();
 }

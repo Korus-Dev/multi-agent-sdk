@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking for strict snapshot readers.** Text parts can now include an optional `deliveredAt` timestamp for mid-turn replies. Consumers that validate saved messages or session patches against a closed schema must allow this field. Older messages remain readable.
+- Codex mid-turn replies keep their place in the conversation as work continues and when you reopen turn details. Scoped prompts exclude these replies from the closing answer.
+
 ## 0.29.2 (2026-12-13)
 
 - Codex mid-turn updates (`send_message_to_user_async`) appear as assistant text in live conversations and saved history, without an extra tool row or reply box. Structured questions still accept answers.

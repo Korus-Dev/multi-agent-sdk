@@ -454,7 +454,11 @@ export async function readTurnItems(client: CodexAppServerClient, threadId: stri
   do {
     const page: v2.ThreadItemsListResponse = await client.request('thread/items/list', { threadId, turnId, cursor, limit: 100, sortDirection: 'asc' });
     if (page.data.some(entry => entry.turnId !== turnId)) throw new Error('Turn details belong to another turn.');
-    for (const entry of page.data) items.set(entry.item.id, entry.item); cursor = page.nextCursor;
+    for (const { item, completedAtMs } of page.data) {
+      // Paged history may carry the completion timestamp only on the enclosing entry.
+      items.set(item.id, item.type === 'agentMessage' && completedAtMs != null ? { ...item, completedAtMs } : item);
+    }
+    cursor = page.nextCursor;
     if (cursor && cursors.has(cursor)) throw new Error('Repeated turn detail cursor.');
     if (cursor) cursors.add(cursor);
   } while (cursor);

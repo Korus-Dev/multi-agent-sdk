@@ -2,6 +2,7 @@ import type { v2 } from '@korus-dev/codex-sdk';
 import type { EventOrigin, ConversationMessage, ConversationMessageTextPart, ConversationMessageToolPart, ConversationMessageToolPartUpdate } from '../../core/codex-host';
 import type { CodexConversationSummary, CodexSnapshot } from '../../core/codex-conversation-types';
 import {
+  codexAgentTextAttributes,
   codexItemToMediaParts,
   codexItemToQuestionPart,
   codexItemToConversationMessage,
@@ -301,11 +302,15 @@ export class CodexHostItemsController {
       return;
     }
 
+    const attributes = params.item.type === 'agentMessage'
+      ? codexAgentTextAttributes(params.item, 'completedAtMs' in params ? params.completedAtMs : undefined)
+      : {};
+    const { phase, deliveredAt } = attributes;
     if (
       params.item.type === 'agentMessage'
       && completed
       && runtime.planMode
-      && params.item.phase === 'final_answer'
+      && phase === 'final_answer'
     ) {
       const proposedPlan = extractProposedPlanDocument(params.item.text);
       if (proposedPlan) {
@@ -316,7 +321,7 @@ export class CodexHostItemsController {
         if (proposedPlan.visibleText) {
           messages = upsertAssistantText(
             messages, params.threadId, params.turnId, params.item.id,
-            proposedPlan.visibleText, params.item.phase,
+            proposedPlan.visibleText, phase,
           );
         }
         messages = upsertAssistantToolPart(
@@ -344,7 +349,6 @@ export class CodexHostItemsController {
 
     if (params.item.type === 'agentMessage' || params.item.type === 'exitedReviewMode') {
       const text = params.item.type === 'agentMessage' ? params.item.text : params.item.review;
-      const phase = params.item.type === 'agentMessage' ? params.item.phase ?? undefined : undefined;
       if (!text && params.item.type !== 'agentMessage') return;
       const reviewTurnKey = threadItemKey(params.threadId, params.turnId);
       if (
@@ -371,7 +375,7 @@ export class CodexHostItemsController {
       const visibleText = questionPart ? '' : text;
       let messages = questionPart
         ? removeAssistantText(runtime.messages, params.threadId, params.turnId, params.item.id)
-        : upsertAssistantText(runtime.messages, params.threadId, params.turnId, params.item.id, text, phase);
+        : upsertAssistantText(runtime.messages, params.threadId, params.turnId, params.item.id, text, phase, deliveredAt);
       if (questionPart) {
         messages = upsertAssistantQuestionPart(
           messages, params.threadId, params.turnId, questionPart,
@@ -400,7 +404,7 @@ export class CodexHostItemsController {
               messageId: message.id,
               itemId: params.item.id,
               delta,
-              ...(phase ? { phase } : {}),
+              ...attributes,
             },
           });
         } else {

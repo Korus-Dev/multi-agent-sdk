@@ -9,6 +9,7 @@ import type {
   ConversationMessageAttachment,
   ConversationMessageMediaPart,
   ConversationMessagePart,
+  ConversationMessageTextPart,
   ConversationMessageQuestionPart,
 } from '../../core/codex-host';
 import { codexThreadItemToToolPart } from './codex-tool-part-adapter';
@@ -18,6 +19,20 @@ import {
 } from './host-message-state';
 
 export { codexThreadItemToToolPart as codexItemToToolPart } from './codex-tool-part-adapter';
+
+// Codex marks a delivered async reply as final_answer even though work continues in the same turn.
+export function codexAgentTextAttributes(
+  item: Extract<v2.ThreadItem, { type: 'agentMessage' }>,
+  completedAtMs = item.completedAtMs,
+): Pick<ConversationMessageTextPart, 'phase' | 'deliveredAt'> {
+  if (item.delivery !== 'async') return item.phase ? { phase: item.phase } : {};
+  if (item.questions?.length) return {};
+  const delivered = typeof completedAtMs === 'number' && completedAtMs > 0 ? new Date(completedAtMs) : null;
+  return {
+    phase: 'partial_answer',
+    ...(delivered && Number.isFinite(delivered.getTime()) ? { deliveredAt: delivered.toISOString() } : {}),
+  };
+}
 
 const MAX_INLINE_GENERATED_IMAGE_BYTES = 16 * 1024 * 1024;
 const supportedGeneratedImageMimeTypes = new Set([
@@ -163,9 +178,10 @@ export function codexTurnToConversationMessages(threadId: string, turn: v2.Turn)
 
     if (item.type === 'agentMessage') {
       const text = typeof item.text === 'string' ? item.text : '';
-      if (item.phase === 'final_answer' && text.trim()) sawFinalAnswer = true;
+      const attributes = codexAgentTextAttributes(item);
+      if (attributes.phase === 'final_answer' && text.trim()) sawFinalAnswer = true;
       const questionPart = codexItemToQuestionPart(threadId, turn.id, item, true);
-      const proposedPlan = item.phase === 'final_answer'
+      const proposedPlan = attributes.phase === 'final_answer'
         ? extractProposedPlanDocument(text)
         : null;
       if (proposedPlan && !questionPart) {
@@ -175,7 +191,7 @@ export function codexTurnToConversationMessages(threadId: string, turn: v2.Turn)
             type: 'text',
             text: proposedPlan.visibleText,
             itemId: item.id,
-            ...(item.phase ? { phase: item.phase } : {}),
+            ...attributes,
           });
         }
       } else if (text && !questionPart) {
@@ -184,7 +200,7 @@ export function codexTurnToConversationMessages(threadId: string, turn: v2.Turn)
           type: 'text',
           text,
           itemId: item.id,
-          ...(item.phase ? { phase: item.phase } : {}),
+          ...attributes,
         });
       }
       if (questionPart) {
@@ -271,7 +287,8 @@ export function codexItemToConversationMessage(
 
   if (item.type === 'agentMessage' || item.type === 'exitedReviewMode') {
     const text = item.type === 'agentMessage' ? item.text : item.review;
-    const proposedPlan = item.type === 'agentMessage' && item.phase === 'final_answer'
+    const attributes = item.type === 'agentMessage' ? codexAgentTextAttributes(item) : {};
+    const proposedPlan = attributes.phase === 'final_answer'
       ? extractProposedPlanDocument(text)
       : null;
     const questionPart = item.type === 'agentMessage'
@@ -282,7 +299,7 @@ export function codexItemToConversationMessage(
         type: 'text' as const,
         text: proposedPlan?.visibleText ?? text,
         itemId: item.id,
-        ...(item.type === 'agentMessage' && item.phase ? { phase: item.phase } : {}),
+        ...attributes,
       }] : []),
       ...(questionPart ? [questionPart] : []),
     ];

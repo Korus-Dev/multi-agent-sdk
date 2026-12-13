@@ -162,6 +162,7 @@ export function upsertAssistantText(
   itemId: string,
   text: string,
   phase?: ConversationMessageTextPart['phase'],
+  deliveredAt?: string,
 ): ConversationMessage[] {
   const next = [...messages];
   for (let messageIndex = next.length - 1; messageIndex >= 0; messageIndex -= 1) {
@@ -176,6 +177,7 @@ export function upsertAssistantText(
       text,
       itemId,
       ...(phase ? { phase } : {}),
+      ...(deliveredAt ? { deliveredAt } : {}),
     });
     next.splice(messageIndex, 1, { ...message, parts });
     return pruneEmptyAssistantPlaceholders(next, threadId);
@@ -194,6 +196,7 @@ export function upsertAssistantText(
     text,
     itemId,
     ...(phase ? { phase } : {}),
+    ...(deliveredAt ? { deliveredAt } : {}),
   };
   ensured.splice(messageIndex, 1, {
     ...message,

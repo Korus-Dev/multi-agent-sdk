@@ -307,7 +307,14 @@ export type MessagePart =
   /** A question the agent asked; `historical` marks replayed transcript content, not a live request to answer. */
   | { type: 'question'; historical?: boolean; request: Extract<import('../conversations/agent-request').AgentRequest, { kind: 'question' }> }
   | { type: 'reasoning'; summary: string; itemId: string; summaryIndex: number }
-  | { type: 'text'; text: string; itemId?: string; phase?: 'commentary' | 'partial_answer' | 'final_answer' }
+  | {
+    type: 'text';
+    text: string;
+    itemId?: string;
+    phase?: 'commentary' | 'partial_answer' | 'final_answer';
+    /** ISO 8601 time the harness delivered this reply, when reported for this specific part. */
+    deliveredAt?: string;
+  }
   | {
     type: 'tool';
     id: string;

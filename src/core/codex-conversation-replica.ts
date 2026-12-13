@@ -372,11 +372,13 @@ function appendMessageDelta(
       ...lastPart,
       text: `${lastPart.text}${event.payload.delta}`,
       ...(event.payload.phase ? { phase: event.payload.phase } : {}),
+      ...(event.payload.deliveredAt ? { deliveredAt: event.payload.deliveredAt } : {}),
     });
   } else if (event.payload.delta) {
     parts.push({
       type: 'text', text: event.payload.delta, itemId: event.payload.itemId,
       ...(event.payload.phase ? { phase: event.payload.phase } : {}),
+      ...(event.payload.deliveredAt ? { deliveredAt: event.payload.deliveredAt } : {}),
     });
   }
   const nextMessage: ConversationMessage = { ...message, status: 'streaming', parts };

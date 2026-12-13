@@ -482,6 +482,7 @@ export type CodexEvent =
     itemId: string;
     delta: string;
     phase?: ConversationMessageTextPart['phase'];
+    deliveredAt?: string;
   }>
   | CodexTurnEventEnvelope<'message.updated', {
     message: ConversationMessage;

@@ -8,6 +8,7 @@ export type ConversationMessageTextPart = {
   text: string;
   itemId?: string;
   phase?: 'commentary' | 'partial_answer' | 'final_answer';
+  deliveredAt?: string;
 };
 
 export type ConversationMessageReasoningPart = {
