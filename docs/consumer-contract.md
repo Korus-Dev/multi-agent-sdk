@@ -63,6 +63,10 @@ A `partial_answer` is a reply delivered while the turn continues. Preserve it al
 
 Each provider's existing replica owns transcript changes. The facade only dispatches to those replicas and projects snapshots. Duplicate/stale revisions are ignored; missing frames or replica failures emit `recovery.required`. Reload with `loadConversation` to obtain a fresh native snapshot. Provider hosts still own replay validation and session replacement. There is no universal transcript reducer.
 
+### Grok Build and Cursor
+
+The provider ID remains `cursor` for both CLI generations. Keep saved references unchanged. Resuming requires the native session to appear in the signed-in CLI's history for the original workspace. If the CLI cannot list it, retain the reference and select the original installation or account. The SDK never substitutes a new conversation. Unified CLI sessions use the native cached login. Legacy Cursor account balances are unavailable for Grok Build.
+
 ## Imports
 
 | Import | Contract |

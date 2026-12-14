@@ -94,13 +94,21 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
     const checking = this.authentication.authenticate(request).then(async value => { await this.invalidating; return value; }).finally(() => { if (this.checking === checking) this.checking = undefined; });
     this.checking = checking; return checking;
   }
+  private get sessionOptions() {
+    return { ...this.options.sessionOptions, unified: this.authentication.unified };
+  }
   getRuntimeStatus() {
     const live = [...this.sessions.values()].some(session => !session.isClosed);
     const command = (this.options.resolveCommand ?? resolveCursorExecutable)();
     return { provider: this.provider, status: !command ? 'notConfigured' as const : live ? 'running' as const : this.sessions.size ? 'error' as const : 'starting' as const, capabilities: this.getCapabilities() };
   }
   getCapabilities() { return { ...cursorHarnessCapabilities, steerPrompt: this.options.steeringFallbackEnabled?.() === true }; }
-  getAccountRateLimits() { return getCursorAccountUsage(this.runtime); }
+  async getAccountRateLimits() {
+    // A legacy Cursor credential can outlive the move to a different Grok account.
+    if (this.observedIdentity === undefined) await this.authenticate({ action: 'check' });
+    if (!this.authenticated || this.authentication.unified) return null;
+    return getCursorAccountUsage(this.runtime);
+  }
   onEvent(listener: (event: ProviderEvent) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   onUsage(listener: (event: ExecutionObservation) => void) { this.usageListeners.add(listener); return () => { this.usageListeners.delete(listener); }; }
   async sendPrompt(agent: Context, prompt: string, options?: SendPromptOptions, admissionGuard?: () => void) {
@@ -257,7 +265,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
     const done = (async () => {
       const auth = await this.authenticate({action:'check'});
       if (!auth.connected) throw new Error('Cursor is disconnected.');
-      const session = await CursorSession.open({ ...this.options.sessionOptions,agentId,cwd,runtime:this.runtime,sessionId,signal:abort.signal,changed:()=>{},disconnected:()=>{}});
+      const session = await CursorSession.open({ ...this.sessionOptions, agentId,cwd,runtime:this.runtime,sessionId,signal:abort.signal,changed:()=>{},disconnected:()=>{}});
       try {
         if (this.closed || abort.signal.aborted) throw new Error('Cursor history read was released.');
         return structuredClone(session.snapshot.messages);
@@ -272,7 +280,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
       const auth = await this.authenticate({ action: 'check' });
       if (!auth.connected) throw new Error('Cursor is disconnected.');
       const cwd = this.workingDirectory(agent); await mkdir(cwd, { recursive: true, mode: 0o700 });
-      const entries = await CursorSession.list({ ...this.options.sessionOptions, agentId: agent.id, cwd, runtime: this.runtime, signal: abort.signal, changed: () => {}, disconnected: () => {} });
+      const entries = await CursorSession.list({ ...this.sessionOptions, agentId: agent.id, cwd, runtime: this.runtime, signal: abort.signal, changed: () => {}, disconnected: () => {} });
       const workspace = await realpath(cwd), query = input?.searchTerm?.trim().toLocaleLowerCase();
       const result: ConversationSummary[] = [];
       for (const entry of entries) {
@@ -292,7 +300,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
     const done = (async () => {
       const auth = await this.authenticate({ action: 'check' });
       if (!auth.connected) throw new Error('Cursor is disconnected.');
-      const next = await CursorSession.open({ ...this.options.sessionOptions, permissionMode: this.permissionMode(agent), agentId: agent.id, cwd: this.workingDirectory(agent), runtime: this.runtime, mcpServers: this.mcpServers(agent), appMcpServerName: this.options.trustedMcpServerName, sessionId, signal: abort.signal, changed: event => this.conversationEvent(event), usage: sample => this.observeTokens(agent.id, sample), disconnected: error => this.disconnected(error) });
+      const next = await CursorSession.open({ ...this.sessionOptions, permissionMode: this.permissionMode(agent), agentId: agent.id, cwd: this.workingDirectory(agent), runtime: this.runtime, mcpServers: this.mcpServers(agent), appMcpServerName: this.options.trustedMcpServerName, sessionId, signal: abort.signal, changed: event => this.conversationEvent(event), usage: sample => this.observeTokens(agent.id, sample), disconnected: error => this.disconnected(error) });
       if (this.closed || abort.signal.aborted || generation !== (this.generations.get(agent.id) ?? 0)) { await next.close(); throw new Error('Cursor history operation was released.'); }
       const previous = this.sessions.get(agent.id); await previous?.close();
       if (this.closed || abort.signal.aborted || generation !== (this.generations.get(agent.id) ?? 0)) { await next.close(); throw new Error('Cursor history operation was released.'); }
@@ -391,7 +399,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
       if (!auth.connected) throw new Error(auth.state.error ?? 'Cursor is disconnected. Sign in in Settings.');
       const cwd = this.workingDirectory(agent);
       if (!agent.folder) await mkdir(cwd, { recursive: true, mode: 0o700 });
-      const session = await CursorSession.open({ ...this.options.sessionOptions, agentId: agent.id, cwd, permissionMode: this.permissionMode(agent), runtime: this.runtime, mcpServers: this.mcpServers(agent, scope), appMcpServerName: this.options.trustedMcpServerName, sessionId: agent.providerSession?.kind === this.provider ? agent.providerSession.conversationId : undefined, signal: abort.signal,
+      const session = await CursorSession.open({ ...this.sessionOptions, agentId: agent.id, cwd, permissionMode: this.permissionMode(agent), runtime: this.runtime, mcpServers: this.mcpServers(agent, scope), appMcpServerName: this.options.trustedMcpServerName, sessionId: agent.providerSession?.kind === this.provider ? agent.providerSession.conversationId : undefined, signal: abort.signal,
         changed: event => this.conversationEvent(event), usage: sample => this.observeTokens(agent.id, sample), disconnected: error => this.disconnected(error),
       });
       if (this.closed || abort.signal.aborted || generation !== (this.generations.get(agent.id) ?? 0)) { await session.close(); throw new Error('Cursor session was released during startup.'); }

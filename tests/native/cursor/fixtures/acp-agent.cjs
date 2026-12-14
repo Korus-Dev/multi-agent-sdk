@@ -2,6 +2,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
+const unified = fs.existsSync(path.join(__dirname, 'unified'));
+if (process.env.XAI_API_KEY || process.env.GROK_API_KEY) process.exit(98);
+if (process.argv[2] === '--no-auto-update') process.argv.splice(2,1);
 if (process.argv[2] === '--version') { console.log(fs.readFileSync(path.join(__dirname, 'version'), 'utf8')); process.exit(); }
 if (process.argv[2] === 'status') { console.log(fs.existsSync(path.join(__dirname, 'status.json')) ? fs.readFileSync(path.join(__dirname, 'status.json'),'utf8') : JSON.stringify({ isAuthenticated: true })); process.exit(); }
 if (process.argv[2] !== 'acp' || process.env.NO_OPEN_BROWSER !== '1' || process.env.CURSOR_API_KEY) process.exit(99);
@@ -26,6 +29,10 @@ const contextsFor = (model,extended=false) => model==='fixture-alpha' ? [context
 const rich = fs.existsSync(path.join(__dirname,'rich-models'));
 if(rich) { configOptions[0].options.push(...['fixture-alpha','fixture-beta','fixture-dual','fixture-thinking'].map(value=>({value,name:value}))); configOptions[0].currentValue='fixture-alpha'; configOptions.push(...controlsFor('fixture-alpha'),...contextsFor('fixture-alpha')); }
 if(rich && fs.existsSync(path.join(__dirname,'missing-live-model-id'))) delete configOptions[0].id;
+// Grok 2.0.21 reports the mode separately from configOptions on new and loaded sessions.
+const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Agent' }, { id: 'plan', name: 'Plan' }] };
+if (unified) configOptions = configOptions.filter(option => option.category !== 'mode');
+const settings = () => ({ configOptions, ...(unified ? { modes } : {}) });
 let sessionId = 'session-' + process.pid, pending, mode, mcpServers = [];
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const update = value => send({ method: 'session/update', params: { sessionId, update: value } });
@@ -79,7 +86,7 @@ async function review(text,reply) {
 }readline.createInterface({ input: process.stdin }).on('line', line => {
   const value = JSON.parse(line); log(value);
   const reply = result => send({ id: value.id, result });
-  if (value.method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: fs.existsSync(path.join(__dirname, 'no-list')) ? {} : { list: {} } }, authMethods: [{ id: 'cursor_login', name: 'Cursor Login' }] });
+  if (value.method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: fs.existsSync(path.join(__dirname, 'no-list')) ? {} : { list: {} } }, authMethods: unified ? (fs.existsSync(path.join(__dirname, 'no-cache')) ? [{id:'grok.com'}] : [{id:'cached_token'}, {id:'grok.com'}]) : [{ id: 'cursor_login', name: 'Cursor Login' }] });
   else if (value.method === 'authenticate') reply({});
   else if (value.method === 'cursor/list_available_models') {
     if(fs.existsSync(path.join(__dirname,'hold-model-catalog'))) return;
@@ -87,7 +94,7 @@ async function review(text,reply) {
     if(fs.existsSync(path.join(__dirname,'catalog-result.json'))) {reply(JSON.parse(fs.readFileSync(path.join(__dirname,'catalog-result.json'),'utf8')));return;}
     reply({models:configOptions[0].options.map(option=>({...option,configOptions:[...controlsFor(option.value),...(rich?contextsFor(option.value,true):[])]}))});
   }
-  else if (value.method === 'session/new') { mcpServers = value.params.mcpServers; if (!fs.existsSync(path.join(__dirname, 'hold-new'))) reply({ sessionId, configOptions }); }
+  else if (value.method === 'session/new') { mcpServers = value.params.mcpServers; if (!fs.existsSync(path.join(__dirname, 'hold-new'))) reply({ sessionId, ...settings() }); }
   else if (value.method === 'session/set_config_option') {
     if (value.params.configId === 'model' && fs.existsSync(path.join(__dirname,'model-ack.json'))) { reply(JSON.parse(fs.readFileSync(path.join(__dirname,'model-ack.json'),'utf8'))); return; }
     if (value.params.configId === 'mode' && fs.existsSync(path.join(__dirname,'mode-selection-ack.json'))) {reply(JSON.parse(fs.readFileSync(path.join(__dirname,'mode-selection-ack.json'),'utf8')));return;}
@@ -104,6 +111,7 @@ async function review(text,reply) {
     configOptions=configOptions.map(option => ({ ...option, currentValue: option.id === value.params.configId ? value.params.value : option.currentValue }));
     reply({configOptions});
   }
+  else if (value.method === 'session/list' && unified && !value.params.cursor) reply({ sessions: [], nextCursor: 'older' });
   else if (value.method === 'session/list') reply({ sessions: [{ sessionId: 'saved-session', cwd: process.cwd() }, { sessionId: 'foreign-session', cwd: path.dirname(process.cwd()) }, ...Object.entries(history()).map(([sessionId, value]) => ({sessionId,cwd:value.cwd,title:'Saved conversation'}))] });
   else if (value.method === 'session/load') {
     sessionId = value.params.sessionId; mcpServers = value.params.mcpServers;
@@ -122,7 +130,11 @@ async function review(text,reply) {
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Remembering' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Remembered' } });
     update({ sessionUpdate: 'tool_call', toolCallId: 'replay-tool', title: 'Read synthetic.txt', kind: 'read', status: 'completed' });
-    reply({ configOptions });
+    reply(settings());
+  }
+  else if (unified && value.method === 'session/set_mode') {
+    if (!fs.existsSync(path.join(__dirname, 'no-mode-ack'))) update({ sessionUpdate: 'current_mode_update', currentModeId: value.params.modeId });
+    reply({});
   }
   else if (value.method === 'session/prompt') {
     log({fixture:'prompt-admission',model:configOptions[0].currentValue,thoughts:Object.fromEntries(configOptions.filter(option=>option.category==='thought_level').map(option=>[option.id,option.currentValue]))});

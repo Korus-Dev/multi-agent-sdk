@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Use Grok Build CLI 2.x or legacy Cursor CLI with the same `cursor` provider ID. The SDK checks the native login, selects Plan or Agent mode, and finds saved conversations across history pages.
+
 ## 0.30.0 (2026-12-13)
 
 - **Breaking for strict snapshot readers.** Text parts can now include an optional `deliveredAt` timestamp for mid-turn replies. Consumers that validate saved messages or session patches against a closed schema must allow this field. Older messages remain readable.

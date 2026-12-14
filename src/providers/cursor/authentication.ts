@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import type { ProviderAuthentication, ProviderAuthenticationAction } from '../../contracts/authentication';
-import { cursorEnvironment, cursorRuntime, type CursorRuntime, cursorMinimumVersion, cursorVersion, resolveCursorExecutable } from './runtime';
+import { cursorEnvironment, cursorRuntime, cursorCliVersion, type CursorRuntime, cursorMinimumVersion, cursorVersion, resolveCursorExecutable } from './runtime';
 
 type Authentication = Extract<ProviderAuthentication, { kind: 'cursor' }>;
 type Entry = { action: ProviderAuthenticationAction['action']; abort: AbortController; done: Promise<Authentication> };
@@ -12,6 +12,8 @@ export class CursorAuthentication {
   private closed = false;
   private version?: string;
   constructor(private readonly changed: (value: Authentication) => void, private readonly runtime: CursorRuntime = cursorRuntime(), private readonly resolveCommand = resolveCursorExecutable) {}
+
+  get unified(): boolean { return this.version?.startsWith('2.') === true; }
 
   async authenticate(request: ProviderAuthenticationAction): Promise<Authentication> {
     if (request.action === 'cancel') {
@@ -30,11 +32,14 @@ export class CursorAuthentication {
       try {
         if (this.closed || entry.abort.signal.aborted) throw new Error('Cursor authentication cancelled.');
         const command = this.resolveCommand();
-        if (!command) return this.publish(this.state(false, { supported: false, error: 'Install the Cursor CLI, then check again.' }));
+        if (!command) {
+          this.version = undefined;
+          return this.publish(this.state(false, { supported: false, error: 'Install Grok Build or Cursor CLI, then check again.' }));
+        }
         const version = (await this.run(command, ['--version'], entry)).trim();
-        this.version = cursorVersion(version) !== null ? version : undefined;
+        this.version = cursorCliVersion(version);
         const supported = (cursorVersion(this.version) ?? 0) >= cursorVersion(cursorMinimumVersion)!;
-        if (!supported) return this.publish(this.state(false, { supported: false, error: `Update Cursor CLI to ${cursorMinimumVersion} or newer.` }));
+        if (!supported) return this.publish(this.state(false, { supported: false, error: `Update to Grok Build CLI 2.x or Cursor CLI ${cursorMinimumVersion} or newer.` }));
         if (request.action === 'login' || request.action === 'logout') await this.run(command, [request.action], entry, request.action === 'login');
         const raw: unknown = JSON.parse(await this.run(command, ['status', '--format', 'json'], entry));
         if (!record(raw) || typeof raw.isAuthenticated !== 'boolean') throw new Error('Invalid native status.');
@@ -69,7 +74,7 @@ export class CursorAuthentication {
 
   private run(command: string, args: string[], entry: Entry, interactive = false): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, args, { cwd: this.runtime.environment.HOME || homedir(), env: cursorEnvironment(interactive, this.runtime), shell: false, windowsHide: true,
+      const child = spawn(command, this.unified && args[0] !== '--version' ? ['--no-auto-update', ...args] : args, { cwd: this.runtime.environment.HOME || homedir(), env: cursorEnvironment(interactive, this.runtime), shell: false, windowsHide: true,
         detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
       let output = '', failed = false;
       const signal = (value: NodeJS.Signals) => { try { if (process.platform === 'win32') child.kill(value); else if (child.pid) process.kill(-child.pid, value); } catch { /* Already exited. */ } };

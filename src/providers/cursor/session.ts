@@ -19,7 +19,7 @@ export { isCursorAuthenticationFailure } from './rpc-errors';
 
 const teamSwitched = 'Your team has switched. Reconnect Cursor in Settings.';
 const policyDenied = 'Cursor ACP is blocked by your team policy. Contact your administrator.';
-export type CursorSessionOptions = { client?: { name: string; version?: string; metadataDirectory?: string }; resolveCommand?: () => string | null; agentId: string; cwd: string; presentToolCall?: (call: McpToolCall) => string | undefined; permissionMode?: 'default' | 'full-access'; runtime?: CursorRuntime; sessionId?: string; catalogOnly?: boolean; mcpServers?: unknown[]; appMcpServerName?: string; signal: AbortSignal; changed(event: CursorConversationEvent): void; disconnected(error: Error): void; usage?(sample: { sessionId: string; turnId: string; tokens: Consumption }): void };
+export type CursorSessionOptions = { unified?: boolean; client?: { name: string; version?: string; metadataDirectory?: string }; resolveCommand?: () => string | null; agentId: string; cwd: string; presentToolCall?: (call: McpToolCall) => string | undefined; permissionMode?: 'default' | 'full-access'; runtime?: CursorRuntime; sessionId?: string; catalogOnly?: boolean; mcpServers?: unknown[]; appMcpServerName?: string; signal: AbortSignal; changed(event: CursorConversationEvent): void; disconnected(error: Error): void; usage?(sample: { sessionId: string; turnId: string; tokens: Consumption }): void };
 
 /** One agent/session; framing, request deadlines and process teardown remain in the shared transport. */
 export class CursorSession {
@@ -46,8 +46,8 @@ export class CursorSession {
   static async open(options: CursorSessionOptions): Promise<CursorSession> {
     const session = new CursorSession(options);
     const command = (options.resolveCommand ?? resolveCursorExecutable)();
-    if (!command) throw new Error('Install the Cursor CLI in Settings.');
-    session.connection = new AcpConnection({ command, args: ['acp'], displayName: 'Cursor', cwd: options.cwd, env: cursorEnvironment(false, options.runtime),
+    if (!command) throw new Error('Install Grok Build or Cursor CLI in Settings.');
+    session.connection = new AcpConnection({ command, args: options.unified ? ['--no-auto-update', 'acp'] : ['acp'], displayName: options.unified ? 'Grok Build' : 'Cursor', cwd: options.cwd, env: cursorEnvironment(false, options.runtime),
       onRequest: (method, params) => session.request(method, params), onNotification: (method, params) => session.notification(method, params), onClose: error => session.failed(error),
       stderrErrorMarkers: [{ marker: 'Your team has switched', message: teamSwitched },
         { marker: 'Headless ACP use is disabled', message: policyDenied }, { marker: 'ACP is disabled', message: policyDenied },
@@ -60,16 +60,21 @@ export class CursorSession {
       if (options.signal.aborted) throw new Error('Cursor session startup cancelled.');
       session.connection.start();
       const initialized = await session.connection.request('initialize', { protocolVersion: 1, clientInfo: { name: options.client?.name ?? 'multi-agent-sdk', version: options.client?.version ?? '1' }, clientCapabilities: { _meta: { parameterizedModelPicker: true } } });
-      if (!record(initialized) || initialized.protocolVersion !== 1 || !Array.isArray(initialized.authMethods) || !initialized.authMethods.some(method => record(method) && method.id === 'cursor_login')) throw new Error('Unsupported Cursor ACP handshake.');
+      if (!record(initialized) || initialized.protocolVersion !== 1 || !Array.isArray(initialized.authMethods)) throw new Error('Unsupported Cursor ACP handshake.');
       if (!record(initialized.agentCapabilities) || !record(initialized.agentCapabilities.sessionCapabilities) || !record(initialized.agentCapabilities.sessionCapabilities.list)) throw new Error('Cursor ACP lacks session/list support required for safe cancellation.');
-      await session.connection.request('authenticate', { methodId: 'cursor_login' });
+      // Only use the login already checked by the CLI. grok.com starts interactive sign-in.
+      const methodId = options.unified ? 'cached_token' : 'cursor_login';
+      if (!initialized.authMethods.some(method => record(method) && method.id === methodId)) {
+        throw new Error(options.unified ? 'Grok Build has no cached login. Sign in in Settings.' : 'Unsupported Cursor ACP handshake.');
+      }
+      await session.connection.request('authenticate', { methodId });
       if (options.catalogOnly) { session.transcript = new CursorTranscript(options.agentId, 'catalog', () => {},undefined,options.cwd,options.presentToolCall); session.loading = false; return session; }
       if (options.sessionId) {
         if (initialized.agentCapabilities.loadSession !== true) throw new Error('Cursor does not support history loading.');
-        const catalog = await session.connection.request('session/list', { cwd: options.cwd });
-        if (!record(catalog) || !Array.isArray(catalog.sessions) || catalog.sessions.length > 10_000) throw new Error('Invalid Cursor history catalog.');
-        const entry = catalog.sessions.find(value => record(value) && value.sessionId === options.sessionId);
-        if (!record(entry) || typeof entry.cwd !== 'string' || !path.isAbsolute(entry.cwd) || await realpath(entry.cwd).catch(() => null) !== await realpath(options.cwd)) throw new Error('Cursor conversation is missing or belongs to another workspace.');
+        const entry = (await session.history(options.sessionId)).find(value => value.sessionId === options.sessionId);
+        if (!entry || await realpath(entry.cwd).catch(() => null) !== await realpath(options.cwd)) {
+          throw new Error('Cursor conversation is missing or belongs to another workspace. Check the CLI, account and workspace that created it.');
+        }
         session.journal = await CursorPromptJournal.open(options.runtime?.homePath ?? cursorRuntime().homePath, options.sessionId, options.client?.metadataDirectory);
         session.transcript = new CursorTranscript(options.agentId, options.sessionId, () => {}, text => session.journal.display(text),options.cwd,options.presentToolCall);
       }
@@ -100,13 +105,27 @@ export class CursorSession {
     options.signal.addEventListener('abort', abort, { once: true });
     try {
       if (options.signal.aborted) throw new Error('Cursor history operation was released.');
-      const result = await session.connection.request('session/list', { cwd: options.cwd });
-      if (!record(result) || !Array.isArray(result.sessions) || result.sessions.length > 10_000) throw new Error('Invalid Cursor history catalog.');
-      return result.sessions.map(entry => {
-        if (!record(entry) || typeof entry.sessionId !== 'string' || !entry.sessionId || typeof entry.cwd !== 'string' || !path.isAbsolute(entry.cwd)) throw new Error('Invalid Cursor history entry.');
-        return { sessionId: entry.sessionId, cwd: entry.cwd, title: typeof entry.title === 'string' ? entry.title : entry.sessionId };
-      });
+      return await session.history();
     } finally { options.signal.removeEventListener('abort', abort); await session.close(); }
+  }
+  private async history(target?: string) {
+    const entries: { sessionId: string; cwd: string; title: string }[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await this.connection.request('session/list', { cwd: this.options.cwd, ...(cursor ? { cursor } : {}) });
+      if (!record(page) || !Array.isArray(page.sessions) || entries.length + page.sessions.length > 10_000) throw new Error('Invalid Cursor history catalog.');
+      for (const entry of page.sessions) {
+        if (!record(entry) || typeof entry.sessionId !== 'string' || !entry.sessionId || typeof entry.cwd !== 'string' || !path.isAbsolute(entry.cwd)) throw new Error('Invalid Cursor history entry.');
+        entries.push({ sessionId: entry.sessionId, cwd: entry.cwd, title: typeof entry.title === 'string' ? entry.title : entry.sessionId });
+        if (entry.sessionId === target) return entries;
+      }
+      if (page.nextCursor == null) break;
+      if (typeof page.nextCursor !== 'string' || !page.nextCursor || cursors.has(page.nextCursor) || cursors.size >= 1000) throw new Error('Invalid Cursor history cursor.');
+      cursor = page.nextCursor;
+      cursors.add(cursor);
+    } while (cursor);
+    return entries;
   }
   private changed(event: CursorConversationEvent): void {
     if (event.type === 'turn.started') this.turnModels.set(event.turnId, this.models.find(model => model.isDefault)?.id ?? null);
@@ -131,6 +150,20 @@ export class CursorSession {
   async setPromptMode(plan: boolean): Promise<void> {
     this.assertConfigurationConfirmed();
     const mode = Array.isArray(this.config.configOptions) ? this.config.configOptions.find(option => record(option) && option.category === 'mode') : undefined;
+    if (!record(mode) && this.options.unified) {
+      const modes = this.config.modes;
+      const modeId = plan ? 'plan' : 'default';
+      if (!record(modes) || !Array.isArray(modes.availableModes) || !modes.availableModes.some(entry => record(entry) && entry.id === modeId)) {
+        throw new Error('Grok Build mode is unavailable in the native catalog.');
+      }
+      if (modes.currentModeId === modeId) return;
+      this.configurationConfirmed = false;
+      await this.connection.request('session/set_mode', { sessionId: this.sessionId, modeId });
+      // The empty response is accompanied by a session-scoped current_mode_update.
+      if (modes.currentModeId !== modeId) throw new Error('Grok Build did not confirm the requested mode.');
+      this.configurationConfirmed = true;
+      return;
+    }
     if (!record(mode) || typeof mode.id !== 'string' || !Array.isArray(mode.options)) {
       if (plan || (this.promptMode !== undefined && this.promptMode !== 'agent')) throw new Error('Cursor mode catalog is unavailable.');
       return;
@@ -170,7 +203,9 @@ export class CursorSession {
       const thought=cursorThoughtControl(options);
       if (!validModel || !this.appliedEffort || this.appliedEffort.model!==selected.currentValue || this.appliedEffort.value!==effort || thought?.id!==this.appliedEffort.configId || thought.currentValue!==effort) fail('Cursor did not preserve the requested reasoning selection.');
     }
-    if (record(mode) ? mode.currentValue!==(plan?'plan':'agent') : plan) fail('Cursor did not preserve the requested mode selection.');
+    const modeConfirmed = record(mode) ? mode.currentValue === (plan ? 'plan' : 'agent')
+      : this.options.unified ? record(this.config.modes) && this.config.modes.currentModeId === (plan ? 'plan' : 'default') : !plan;
+    if (!modeConfirmed) fail('Cursor did not preserve the requested mode selection.');
   }
   get snapshot() { return this.transcript.replica.getSnapshot(); }
   get sessionId() { return this.snapshot.sessionId; }
@@ -240,7 +275,12 @@ export class CursorSession {
       this.startupUpdates.push(params); return;
     }
     if (!this.transcript || !record(params) || params.sessionId !== this.sessionId || !record(params.update)) throw new Error('Invalid Cursor update identity.');
-    if (this.disposed || this.interrupted) return;
+    if (this.disposed) return;
+    // A queued prompt selects its mode after cancellation settles, while late turn output is still muted.
+    if (params.update.sessionUpdate === 'current_mode_update' && record(this.config.modes) && (!this.interrupted || !this.active)) {
+      this.config.modes.currentModeId = params.update.currentModeId;
+    }
+    if (this.interrupted) return;
     if (params.update.sessionUpdate === 'config_option_update') this.config = { ...this.config, configOptions: params.update.configOptions };
     if (this.loading) this.transcript.replay(params.update);
     else this.transcript.update(params.update);

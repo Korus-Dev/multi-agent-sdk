@@ -1,6 +1,6 @@
 import { CursorHost } from '../../../src/providers/cursor/host';
 function createBackendDriver(_kind: 'cursor') { return new CursorHost({ stateDirectory: () => root, sessionOptions: { client: { name: 'cpa-workbench', metadataDirectory: 'korus-sessions' } }, instructions: context => 'Your agent ID is ' + context.id }); }
-import { mkdtemp, copyFile, chmod, writeFile, readFile, rm, access, symlink, mkdir, open, realpath } from 'node:fs/promises';
+import { mkdtemp, rename, copyFile, chmod, writeFile, readFile, rm, access, symlink, mkdir, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,6 +28,7 @@ const agent = { name: 'Fixture', folder: '', id: 'cursor-fixture', provider: 'cu
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'cursor-host-'));
   vi.stubEnv('HOME', root); vi.stubEnv('PATH', root); vi.stubEnv('SHELL', path.join(root, 'missing-shell')); vi.stubEnv('CURSOR_API_KEY', 'synthetic-must-not-leak');
+  vi.stubEnv('XAI_API_KEY', 'synthetic-must-not-leak'); vi.stubEnv('GROK_API_KEY', 'synthetic-must-not-leak');
   await copyFile(new URL('./fixtures/acp-agent.cjs', import.meta.url), path.join(root, 'fixture.cjs'));
   await writeFile(path.join(root, 'agent'), `#!${process.execPath}\nrequire(${JSON.stringify(path.join(root, 'fixture.cjs'))});\n`);
   await chmod(path.join(root, 'agent'), 0o700);
@@ -44,23 +45,41 @@ async function snapshot(): Promise<CursorConversationSnapshot> {
   return frame.payload.snapshot;
 }
 async function wire() { return (await readFile(path.join(root, 'wire.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line)); }
+async function unifiedCli() {
+  await writeFile(path.join(root, 'version'), 'grok 2.0.21 (87734434fd21, public 1.0.112) [unified]');
+  await writeFile(path.join(root, 'unified'), '');
+}
+
 describe('Cursor ACP host transport boundary', () => {
+  it('uses the installed Grok login and switches ACP modes without replacing a saved Cursor session', async () => {
+    await unifiedCli();
+    await rename(path.join(root, 'agent'), path.join(root, 'grok'));
+    const saved = { ...agent, providerSession: { kind: 'cursor' as const, conversationId: 'saved-session' } };
+    await expect(host.authenticate({ action: 'check' })).resolves.toMatchObject({ kind: 'cursor', connected: true, state: { version: '2.0.21' } });
+    await expect(host.getAccountRateLimits()).resolves.toBeNull();
+    await expect(host.listConversations!(agent)).resolves.toMatchObject([{ sessionId: 'saved-session' }]);
+    await host.loadConversation!(saved);
+    await host.sendPrompt(saved, 'plan', { planMode: true });
+    await vi.waitFor(() => expect(completions()).toHaveLength(1));
+    await host.sendPrompt(saved, 'continue');
+    await vi.waitFor(() => expect(completions()).toHaveLength(2));
+    const calls = await wire();
+    expect(calls.filter(c => c.method === 'authenticate').map(c => c.params.methodId)).toEqual(['cached_token', 'cached_token']);
+    expect(calls.filter(c => ['session/new','session/load','session/set_mode','session/prompt'].includes(c.method))
+      .map(c => [c.method, c.params.sessionId, c.params.modeId])).toEqual([
+      ['session/load', 'saved-session', undefined], ['session/set_mode', 'saved-session', 'plan'],
+      ['session/prompt', 'saved-session', undefined], ['session/set_mode', 'saved-session', 'default'],
+      ['session/prompt', 'saved-session', undefined],
+    ]);
+  });
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  it.each(['no-cache', 'no-mode-ack'])('keeps prompts local when Grok lacks confirmation (%s)', async flag => {
+    await unifiedCli();
+    await writeFile(path.join(root, flag), '');
+    await expect(host.sendPrompt(agent, 'never', { planMode: true })).rejects.toThrow(flag === 'no-cache' ? /login|sign in/i : /mode/i);
+    const calls = await wire();
+    expect(calls.some(c => c.method === 'session/prompt' || c.params?.methodId === 'grok.com')).toBe(false);
+  });
 
   it.each([false, true])('restores full-access policy on session startup and uses only once-only permission options (missingOnce=%s)', async missingOnce => {
     await writeFile(path.join(root, 'mcp-permission.json'), JSON.stringify({ noOnce: missingOnce }));
@@ -114,7 +133,8 @@ describe('Cursor ACP host transport boundary', () => {
     await vi.waitFor(() => expect(completions()).toHaveLength(1));
     expect(observations).toHaveLength(2);
   });
-  it('rejects missing or foreign-workspace native history before load and never creates a replacement', async () => {
+  it.each(['legacy', 'unified'])('rejects missing or foreign-workspace %s history before load and never creates a replacement', async cli => {
+    if (cli === 'unified') await unifiedCli();
     for (const sessionId of ['missing-session', 'foreign-session']) {
       await expect(host.loadConversation!({ ...agent, providerSession: { kind: 'cursor', conversationId: sessionId } })).rejects.toThrow(/missing|workspace/i);
     }
@@ -542,8 +562,8 @@ describe('Cursor ACP host transport boundary', () => {
     if (input.startsWith('policy')) expect(state.error).toMatch(/team policy/i);
     expect(JSON.stringify(events)).not.toContain('private.invalid');
   });
-  it('rejects an unsupported version before any ACP process is started', async () => {
-    await writeFile(path.join(root, 'version'), '2026.10.07-old');
+  it.each(['2026.10.07-old', 'grok 1.0.112', 'other 2.0.21', 'grok 2.0.21 [legacy]'])('rejects unsupported %s before starting ACP', async version => {
+    await writeFile(path.join(root, 'version'), version);
     await expect(host.sendPrompt(agent, 'hello')).rejects.toThrow('2026.10.08');
     await expect(access(path.join(root, 'wire.jsonl'))).rejects.toThrow();
   });
@@ -559,10 +579,11 @@ describe('Cursor ACP host transport boundary', () => {
     expect((await wire()).filter(call => call.method === 'session/prompt')).toHaveLength(1);
     expect(first.providerSession.kind).toBe('cursor');
   });
-  it('queues a prompt behind the active turn and releases it only after cancellation settles', async () => {
+  it.each(['legacy', 'unified'])('admits a queued %s prompt only after cancellation and mode selection settle', async cli => {
+    if (cli === 'unified') await unifiedCli();
     const first = await host.sendPrompt(agent, 'wait');
     let admitted = false;
-    const queued = host.sendPrompt({ ...agent, providerSession: first.providerSession }, 'again').then(result => { admitted = true; return result; });
+    const queued = host.sendPrompt({ ...agent, providerSession: first.providerSession }, 'again', { planMode: cli === 'unified' }).then(result => { admitted = true; return result; });
     await vi.waitFor(async () => expect((await wire()).filter(call => call.method === 'session/prompt')).toHaveLength(1));
     expect(admitted).toBe(false);
     await host.interrupt(agent, first.turnId); await queued;

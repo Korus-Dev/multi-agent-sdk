@@ -54,6 +54,8 @@ Antigravity uses `presentToolCall` when its updates identify the MCP server and 
 
 Each provider runs the CLI installed on the machine. To use another executable, name it in that provider's options: `cursor.command`, `antigravity.command`, or `claude.launch`.
 
+Use `createHarness('cursor', options)` for both Grok Build and legacy Cursor. `cursor.command` can select an explicit installation. The runtime helper `cursorVersion` returns a sortable numeric key for supported version formats and `null` for unknown formats. Unified 2.x builds sort after date-based Cursor builds.
+
 ## Harness operations
 
 | Group | Methods |
