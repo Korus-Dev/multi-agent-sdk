@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.30.1 (2026-12-13)
 
 - Use Grok Build CLI 2.x or legacy Cursor CLI with the same `cursor` provider ID. The SDK checks the native login, selects Plan or Agent mode, and finds saved conversations across history pages.
 
