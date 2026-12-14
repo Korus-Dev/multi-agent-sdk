@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { CodexAppServerClient } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import { MockCodexAppServer, thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 it('reads archived history across pages without resuming, selecting or changing archive state', async () => {
   const transport = new MockCodexAppServer({
@@ -9,7 +10,7 @@ it('reads archived history across pages without resuming, selecting or changing 
     'thread/turns/list': params => ({
       data: [turn(params.cursor ? 'second' : 'first', 'completed', [{
         type: 'agentMessage', id: params.cursor ? 'two' : 'one',
-        text: params.cursor ? 'Second answer' : 'First answer', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null,
+        text: params.cursor ? 'Second answer' : 'First answer', phase: 'final_answer', ...agentMessageDefaults,
       }])], nextCursor: params.cursor ? null : 'page-2', backwardsCursor: null,
     }),
   });

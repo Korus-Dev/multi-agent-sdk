@@ -3,6 +3,7 @@ import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import { promptsFromSummaryTurns } from '../../src/providers/codex/host-prompt-history';
 import { MockCodexAppServer, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHost prompt history', () => {
   it('reads one bounded summary page and retains only chronological visible user prompts', async () => {
@@ -21,7 +22,7 @@ describe('CodexHost prompt history', () => {
               { type: 'userMessage', id: 'user-empty', clientId: null, content: [
                 { type: 'text', text: '(no user instructions)', text_elements: [] },
               ] },
-              { type: 'agentMessage', id: 'assistant-new', text: 'Ignored', phase: null, memoryCitation: null, delivery: null, questions: null },
+              { type: 'agentMessage', id: 'assistant-new', text: 'Ignored', phase: null, ...agentMessageDefaults },
               { type: 'userMessage', id: 'user-new', clientId: null, content: [
                 { type: 'text', text: '$cp', text_elements: [] },
                 { type: 'skill', name: 'Commit-Push', path: '/skills/cp/SKILL.md' },
@@ -32,7 +33,7 @@ describe('CodexHost prompt history', () => {
                 { type: 'text', text: '<context>hidden</context> First prompt ', text_elements: [] },
                 { type: 'image', url: 'data:image/png;base64,abc' },
               ] },
-              { type: 'agentMessage', id: 'assistant-old', text: 'Ignored', phase: null, memoryCitation: null, delivery: null, questions: null },
+              { type: 'agentMessage', id: 'assistant-old', text: 'Ignored', phase: null, ...agentMessageDefaults },
             ]),
           ],
           nextCursor: 'older',
@@ -139,7 +140,7 @@ describe('CodexHost prompt history', () => {
   });
 });
 
-function promptTurn(content: v2.UserInput[]): v2.Turn {
+function promptTurn(content: v2.UserInput[]) {
   return turn('turn', 'completed', [
     { type: 'userMessage', id: 'user', clientId: null, content },
   ]);

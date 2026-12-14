@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { connectHost, MockCodexAppServer } from './helpers/host-fixture';
+import { accountReadDefaults } from './helpers/protocol-defaults';
 
 const threadId = 'thread-existing';
 
@@ -78,7 +79,7 @@ describe('Codex approval handling', () => {
   it('denies only the archived thread’s requests, then clears the remaining account on logout', async () => {
     let signedIn = true;
     const { host, transport, events } = await connectHost({
-      'account/read': () => ({ account: signedIn ? { type: 'apiKey' } : null, requiresOpenaiAuth: true, workspaceRouting: null }),
+      'account/read': () => ({ account: signedIn ? { type: 'apiKey' } : null, ...accountReadDefaults }),
       'account/logout': () => { signedIn = false; return {}; },
     });
     for (const id of [threadId, 'background', 'other']) {

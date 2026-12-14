@@ -4,6 +4,7 @@ import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import type { CodexEvent } from '../../src/internal';
 import { deferred, generatedPngBase64, MockCodexAppServer, createHarness, lastRequest, requestsFor, resumeResponse, thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHost', () => {
   it.each(['completed', 'interrupted', 'failed', 'error'] as const)('waits for authoritative %s after idle', async (status) => {
@@ -145,7 +146,7 @@ describe('CodexHost', () => {
     const interrupted = turn('turn-interrupted', 'interrupted', [
       {
         type: 'agentMessage', id: 'agent-interrupted', text: 'Partial work',
-        phase: 'commentary', memoryCitation: null, delivery: null, questions: null,
+        phase: 'commentary', ...agentMessageDefaults,
       },
     ]);
     const transport = new MockCodexAppServer({

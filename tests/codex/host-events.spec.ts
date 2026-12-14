@@ -10,6 +10,7 @@ import {
   timestampToIsoOrNull,
   upsertConversationTurn,
 } from '../../src/providers/codex/host-events';
+import { turnDefaults } from './helpers/protocol-defaults';
 
 describe('Codex host event values', () => {
   afterEach(() => {
@@ -54,7 +55,7 @@ describe('Codex host event values', () => {
   });
 
   it('projects complete turn lifecycle data and replaces updates without reordering turns', () => {
-    const projected = conversationTurn({ rootTurnId: null,
+    const projected = conversationTurn({ ...turnDefaults,
       id: 'turn-2',
       status: 'failed',
       items: [],

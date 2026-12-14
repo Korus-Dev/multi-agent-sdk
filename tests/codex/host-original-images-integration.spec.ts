@@ -6,6 +6,7 @@ import { createCodexConversationReplica } from '../../src/core/codex-engine';
 import { CodexAppServerClient } from '@korus-dev/codex-sdk';
 import { CodexHost, ConversationContentTransport } from '../../src/providers/codex';
 import { generatedPngBase64, MockCodexAppServer, resumeResponse, thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 const directories: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -132,7 +133,7 @@ it('publishes summary answers and expanded text before original-image indexing c
   const probe = await open(path, 'r'); const prototype = Object.getPrototypeOf(probe), originalRead = prototype.read; await probe.close();
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
   const reads = vi.spyOn(prototype, 'read').mockImplementationOnce(async function (this: unknown, ...args: unknown[]) { await gate; return Reflect.apply(originalRead, this, args); });
-  const summary = { ...turn('turn-images', 'completed', [{ type: 'agentMessage' as const, id: 'final', text: 'Summary answer', phase: 'final_answer' as const, memoryCitation: null, delivery: null, questions: null }]), itemsView: 'summary' as const };
+  const summary = { ...turn('turn-images', 'completed', [{ type: 'agentMessage' as const, id: 'final', text: 'Summary answer', phase: 'final_answer' as const, ...agentMessageDefaults }]), itemsView: 'summary' as const };
   const transport = new MockCodexAppServer({ 'thread/resume': () => resumeResponse({ ...thread('thread-existing', false), path, turns: [summary] }),
     'thread/items/list': () => ({ data: summary.items.map(item => ({ turnId: summary.id, item, startedAtMs: null, completedAtMs: null })), nextCursor: null, backwardsCursor: null }),
   });

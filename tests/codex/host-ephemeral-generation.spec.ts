@@ -7,6 +7,7 @@ import {
   thread,
   turn,
 } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHost ephemeral generation', () => {
   it('connects on demand and rejects active generation when the app-server disconnects', async () => {
@@ -78,12 +79,11 @@ describe('CodexHost ephemeral generation', () => {
         threadId: 'thread-ephemeral',
         turnId: 'turn-ephemeral',
         completedAtMs: 2,
-        item: { delivery: null, questions: null,
+        item: { ...agentMessageDefaults,
           type: 'agentMessage',
           id: 'result',
           text: '{"message":"fix: keep state isolated"}',
           phase: 'final_answer',
-          memoryCitation: null,
         },
       });
     transport.emitNotification('turn/completed', {
@@ -233,7 +233,7 @@ it('rejects invalid per-call MCP definitions before connecting', async () => {
 it('keeps per-call MCP servers out of later utility calls', async () => {
  const transport=new MockCodexAppServer({
   'thread/start':()=>resumeResponse({...thread('isolated',false),ephemeral:true}),
-  'turn/start':()=>({turn:turn('done','completed',[{type:'agentMessage',id:'answer',text:'ok',phase:'final_answer',memoryCitation:null,delivery:null,questions:null}])}),
+  'turn/start':()=>({turn:turn('done','completed',[{type:'agentMessage',id:'answer',text:'ok',phase:'final_answer',...agentMessageDefaults}])}),
   'thread/unsubscribe':()=>({status:'unsubscribed'}),
  });
  const host=new CodexHost({client:new CodexAppServerClient(transport)});

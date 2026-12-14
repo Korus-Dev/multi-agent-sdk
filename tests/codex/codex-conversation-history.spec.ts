@@ -10,6 +10,7 @@ import {
 } from '../../src/providers/codex/codex-conversation-history';
 import type { v2 } from '@korus-dev/codex-sdk';
 import type { ConversationMessage } from '../../src/core/codex-client-contracts';
+import { agentMessageDefaults, mcpEnvironment } from './helpers/protocol-defaults';
 
 const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -54,7 +55,7 @@ describe('codexThreadToConversationMessages', () => {
     }, {
       type: 'agentMessage', id: 'agent-plan',
       text: `<proposed_plan>\n${markdown}\n</proposed_plan>`,
-      phase: 'final_answer', memoryCitation: null, delivery: null, questions: null,
+      phase: 'final_answer', ...agentMessageDefaults,
     })).toBeNull();
   });
 
@@ -177,8 +178,7 @@ describe('codexThreadToConversationMessages', () => {
   it('maps individual history items and all turn statuses', () => {
     const baseTurn = { id: 'turn', startedAt: Number.NaN } as Pick<v2.Turn, 'id' | 'status' | 'startedAt'>;
     expect(codexItemToConversationMessage('thread', { ...baseTurn, status: 'inProgress' }, {
-      type: 'agentMessage', id: 'agent', text: 'Streaming', phase: 'commentary', memoryCitation: null,
-      delivery: null, questions: null,
+      type: 'agentMessage', id: 'agent', text: 'Streaming', phase: 'commentary', ...agentMessageDefaults,
     })).toMatchObject({
       status: 'streaming',
       createdAt: '1970-01-01T00:00:00.000Z',
@@ -200,7 +200,7 @@ describe('codexThreadToConversationMessages', () => {
     });
     expect(codexItemToConversationMessage('thread', { ...baseTurn, status: 'interrupted' }, {
       type: 'agentMessage', id: 'interrupted', text: 'Partial response', phase: null,
-      memoryCitation: null, delivery: null, questions: null,
+      ...agentMessageDefaults,
     })).toMatchObject({ status: 'complete', parts: [{ text: 'Partial response' }] });
     expect(codexItemToConversationMessage('thread', { ...baseTurn, status: 'completed' }, {
       type: 'userMessage', id: 'user', clientId: null, content: [],
@@ -238,8 +238,7 @@ describe('codexThreadToConversationMessages', () => {
       id: 'agent-question',
       text: 'Which framework should I use?\n- Vue\n- React',
       phase: 'final_answer',
-      memoryCitation: null,
-      delivery: 'async',
+      ...agentMessageDefaults, delivery: 'async',
       questions: [{ title: 'Which framework should I use?', options: ['Vue', 'React'] }],
     };
     const question = codexItemToConversationMessage('thread-question', turn, questionItem);
@@ -264,7 +263,7 @@ describe('codexThreadToConversationMessages', () => {
     const [history] = codexTurnToConversationMessages('thread-question', {
       ...turn, completedAt: 3, items: [
         { type: 'agentMessage', id: 'intro', text: 'I have one decision.', phase: 'commentary',
-          memoryCitation: null, delivery: null, questions: null },
+          ...agentMessageDefaults },
         questionItem,
       ],
     } as v2.Turn);
@@ -562,7 +561,7 @@ describe('codexThreadToConversationMessages', () => {
       turns: [{
         id: 'turn-large-tool-output', status: 'completed', startedAt: 1, completedAt: 2,
         items: [
-          { mcpAppUi: null,
+          { ...mcpEnvironment, mcpAppUi: null,
             type: 'mcpToolCall', id: 'large-tool', server: 'images', tool: 'inspect', status: 'completed',
             arguments: { path: '/tmp/input.png' }, error: null, appContext: null, pluginId: null,
             readOnlyHint: true, durationMs: 1, result: {

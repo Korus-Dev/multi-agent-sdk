@@ -11,6 +11,7 @@ import {
   type ThreadRuntimeState,
 } from '../../src/providers/codex/host-runtime';
 import { initialAuthentication } from '../../src/providers/codex/host-authentication';
+import { turnDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHostItemsController', () => {
   it('emits append, delta, and replacement events for completed agent text', () => {
@@ -429,7 +430,7 @@ describe('CodexHostItemsController', () => {
 
     setup.controller.applyTurnCompleted({
       threadId: 'thread-1',
-      turn: { rootTurnId: null,
+      turn: { ...turnDefaults,
         id: 'turn-1', status: 'failed', items: [], itemsView: 'full',
         error: { message: 'boom', additionalDetails: null, codexErrorInfo: null, misalignment: null },
         startedAt: 1_700_000_000, completedAt: 1_700_000_002, durationMs: 2_000,
@@ -571,7 +572,7 @@ describe('CodexHostItemsController', () => {
 
     setup.controller.applyTurnCompleted({
       threadId: 'thread-1',
-      turn: { rootTurnId: null,
+      turn: { ...turnDefaults,
         id: 'turn-1', status: 'completed', items: [], itemsView: 'full', error: null,
         startedAt: null, completedAt: null, durationMs: null,
       },
@@ -841,7 +842,7 @@ describe('CodexHostItemsController', () => {
     setup.state.conversations = [summary('other'), summary('thread-1')];
     setup.controller.applyTurnCompleted({
       threadId: 'thread-1',
-      turn: { rootTurnId: null,
+      turn: { ...turnDefaults,
         id: 'turn-1', status: 'completed', items: [], itemsView: 'full', error: null,
         startedAt: null, completedAt: null, durationMs: null,
       },

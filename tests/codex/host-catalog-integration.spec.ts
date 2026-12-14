@@ -12,6 +12,7 @@ import {
   requestsFor,
   thread,
 } from './helpers/host-fixture';
+import { accountReadDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHost', () => {
   it('defers skill discovery through connection, history, creation, forks, and change notifications', async () => {
@@ -115,7 +116,7 @@ describe('CodexHost', () => {
 
   it('does not bootstrap plugins while authentication is required', async () => {
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account: null, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account: null }),
     });
     const host = new CodexHost({ client: new CodexAppServerClient(transport) });
 

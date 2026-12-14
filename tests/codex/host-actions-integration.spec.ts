@@ -13,6 +13,7 @@ import {
   thread,
   turn,
 } from './helpers/host-fixture';
+import { agentMessageDefaults, mcpEnvironment } from './helpers/protocol-defaults';
 
 describe('CodexHost', () => {
   it('routes item-only turn activity through the host runtime and summary', async () => {
@@ -146,7 +147,7 @@ describe('CodexHost', () => {
     await vi.waitFor(() => expect(host.getSnapshot().approvals).toHaveLength(1));
 
     transport.emitServerRequest('mcp-turnless', 'mcpServer/elicitation/request', {
-        threadId: 'thread-existing', turnId: null, serverName: 'calendar', mode: 'form',
+        ...mcpEnvironment, threadId: 'thread-existing', turnId: null, serverName: 'calendar', mode: 'form',
         message: 'Allow calendar lookup?', requestedSchema: { type: 'object', properties: {} },
         _meta: {
           codex_approval_kind: 'mcp_tool_call', tool_name: 'lookup', persist: null, tool_params: {},
@@ -197,7 +198,7 @@ describe('CodexHost', () => {
     events.length = 0;
 
     transport.emitServerRequest('mcp-turnless-only', 'mcpServer/elicitation/request', {
-        threadId: 'thread-existing', turnId: null, serverName: 'calendar', mode: 'form',
+        ...mcpEnvironment, threadId: 'thread-existing', turnId: null, serverName: 'calendar', mode: 'form',
         message: 'Allow calendar lookup?', requestedSchema: { type: 'object', properties: {} },
         _meta: {
           codex_approval_kind: 'mcp_tool_call', tool_name: 'lookup', persist: null, tool_params: {},
@@ -294,7 +295,7 @@ describe('CodexHost', () => {
     expect(host.getSnapshot().clientRequests).toStrictEqual([]);
 
     transport.emitServerRequest('mcp-1', 'mcpServer/elicitation/request', {
-        threadId: 'thread-existing', turnId: 'turn-input', serverName: 'calendar', mode: 'form',
+        ...mcpEnvironment, threadId: 'thread-existing', turnId: 'turn-input', serverName: 'calendar', mode: 'form',
         message: 'Allow calendar.create_event?', requestedSchema: { type: 'object', properties: {} },
         _meta: {
           codex_approval_kind: 'mcp_tool_call', tool_name: 'create_event', persist: ['session', 'always'],
@@ -470,11 +471,11 @@ describe('CodexHost', () => {
   it('uses thread/revert to delete from paginated history without hydrating the full thread', async () => {
     const firstTurn = turn('turn-first', 'completed', [
       { type: 'userMessage', id: 'user-first', clientId: null, content: [{ type: 'text', text: 'First', text_elements: [] }] },
-      { type: 'agentMessage', id: 'agent-first', text: 'First answer', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-first', text: 'First answer', phase: null, ...agentMessageDefaults },
     ]);
     const secondTurn = turn('turn-second', 'completed', [
       { type: 'userMessage', id: 'user-second', clientId: null, content: [{ type: 'text', text: 'Second', text_elements: [] }] },
-      { type: 'agentMessage', id: 'agent-second', text: 'Second answer', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-second', text: 'Second answer', phase: null, ...agentMessageDefaults },
     ]);
     const paginatedThread: v2.Thread = {
       ...thread('thread-existing', false),

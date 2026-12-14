@@ -94,9 +94,11 @@ export class CodexHostConversationsController {
         if (!current) throw new Error('Turn is no longer available.');
         // An already-streaming turn is authoritative; never replace its live work.
         if (runtime.activeTurnId !== turnId && current.status !== 'inProgress') {
-          const native: v2.Turn = { id: turnId, rootTurnId: null, itemsView: 'full', items, status: current.status, error: null,
+          const native = {
+            id: turnId, clientTurnId: null, rootTurnId: null, itemsView: 'full' as const, items, status: current.status, error: null,
             startedAt: current.startedAt ? Date.parse(current.startedAt) / 1000 : null,
-            completedAt: current.completedAt ? Date.parse(current.completedAt) / 1000 : null, durationMs: current.durationMs };
+            completedAt: current.completedAt ? Date.parse(current.completedAt) / 1000 : null, durationMs: current.durationMs,
+          };
           let messages = preserveHistoricalMessagePresentation(runtime.messages, codexTurnToConversationMessages(threadId, native));
           if (this.originalImages) messages = suppressViewedImagePreviews(messages);
           const at = runtime.messages.findIndex(message => message.turnId === turnId);

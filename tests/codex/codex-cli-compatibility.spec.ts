@@ -3,6 +3,7 @@ import { createCodexConversationReplica } from '../../src/core/codex-engine';
 import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import { MockCodexAppServer } from './helpers/host-fixture';
+import { accountReadDefaults } from './helpers/protocol-defaults';
 
 const profiles = [
   { version: '0.164', account: { type: 'chatgpt', email: 'person@example.test', planType: 'pro' } },
@@ -15,7 +16,7 @@ describe('Codex CLI wire compatibility', () => {
   it.each(profiles)('loads $version account payloads and resolves withdrawn approvals without replying', async ({ version, account }) => {
     const transport = new MockCodexAppServer({
       // The 0.164 payload intentionally omits workspaceName: preserve older wire coverage.
-      'account/read': () => ({ workspaceRouting: null, account: account as v2.Account, requiresOpenaiAuth: false }),
+      'account/read': () => ({ ...accountReadDefaults, account: account as v2.Account, requiresOpenaiAuth: false }),
     });
     const human = version === '0.167';
     const host = new CodexHost({ client: new CodexAppServerClient(transport), requiredHumanApproval: human });

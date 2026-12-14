@@ -4,6 +4,7 @@ import { CodexHost } from '../../src/providers/codex';
 import type { CodexEvent } from '../../src/internal';
 import { invokeCodexHostBridgeOperation } from '../../src/core/codex-host-bridge';
 import { MockCodexAppServer, createHarness, lastRequest, lastResponse, requestsFor, thread, turn } from './helpers/host-fixture';
+import { mcpEnvironment } from './helpers/protocol-defaults';
 
 describe('CodexHost', () => {
   it('preserves the status of a newly announced background thread', async () => {
@@ -132,7 +133,7 @@ describe('CodexHost', () => {
     const { host, transport } = createHarness();
     await host.connect();
     transport.emitServerRequest('mcp-thread-level', 'mcpServer/elicitation/request', {
-        threadId: 'thread-existing', turnId: null, serverName: 'calendar', mode: 'form',
+        ...mcpEnvironment, threadId: 'thread-existing', turnId: null, serverName: 'calendar', mode: 'form',
         message: 'Allow calendar.list?', requestedSchema: { type: 'object', properties: {} },
         _meta: {
           codex_approval_kind: 'mcp_tool_call', tool_name: 'list', persist: null, tool_params: {},
@@ -164,7 +165,7 @@ describe('CodexHost', () => {
     transport.emitNotification('item/plan/delta', { threadId: 'thread-existing', turnId: 'turn-plan', itemId: 'plan-item', delta: 'draft' });
     transport.emitNotification('item/started', {
         threadId: 'thread-existing', turnId: 'turn-plan', startedAtMs: 1,
-        item: { mcpAppUi: null, readOnlyHint: null,
+        item: { ...mcpEnvironment, mcpAppUi: null, readOnlyHint: null,
           type: 'mcpToolCall', id: 'mcp-orphan', server: 'tools', tool: 'run', status: 'inProgress',
           arguments: {}, appContext: null, pluginId: null, result: null, error: null, durationMs: null,
         },
@@ -570,11 +571,14 @@ describe('CodexHost', () => {
     const { host, transport } = createHarness();
     await host.connect();
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_123_999);
-    transport.emitServerRequest('time', 'currentTime/read', { threadId: 'thread-existing' });
+    transport.emitRaw({ id: 'time', method: 'currentTime/read', params: { threadId: 'thread-existing' } });
     await vi.waitFor(() => expect(lastResponse(transport, 'time')).toMatchObject({
       result: { currentTimeAt: 1_700_000_123 },
     }));
     now.mockRestore();
+
+    transport.emitRaw({ id: 'unknown', method: 'currentTime/write', params: {} });
+    await vi.waitFor(() => expect(lastResponse(transport, 'unknown')).toMatchObject({ error: { code: -32601 } }));
 
     const unsupported: Array<{ request: ServerRequest; message: string }> = [
       {

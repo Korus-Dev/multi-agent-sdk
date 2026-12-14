@@ -5,15 +5,16 @@ import { createCodexConversationReplica } from '../../src/core/codex-engine';
 import type { ConversationMessage } from '../../src/core/codex-client-contracts';
 import type { CodexEvent } from '../../src/internal';
 import { MockCodexAppServer, createHarness, deferred, lastRequest, resumeResponse, thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults, mcpEnvironment } from './helpers/protocol-defaults';
 
-function historyTurn(id: string, index: number): v2.Turn {
+function historyTurn(id: string, index: number) {
   return turn(id, 'completed', [
     { type: 'userMessage', id: `${id}-user-1`, clientId: null, content: [{ type: 'text', text: `Older ${index} request`, text_elements: [] }] },
-    { type: 'agentMessage', id: `${id}-agent-1`, text: `Older ${index} first reply`, phase: null, memoryCitation: null, delivery: null, questions: null },
+    { type: 'agentMessage', id: `${id}-agent-1`, text: `Older ${index} first reply`, phase: null, ...agentMessageDefaults },
     { type: 'userMessage', id: `${id}-user-2`, clientId: null, content: [{ type: 'text', text: `Older ${index} follow-up`, text_elements: [] }] },
-    { type: 'agentMessage', id: `${id}-agent-2`, text: `Older ${index} second reply`, phase: null, memoryCitation: null, delivery: null, questions: null },
+    { type: 'agentMessage', id: `${id}-agent-2`, text: `Older ${index} second reply`, phase: null, ...agentMessageDefaults },
     { type: 'userMessage', id: `${id}-user-3`, clientId: null, content: [{ type: 'text', text: `Older ${index} last request`, text_elements: [] }] },
-    { type: 'agentMessage', id: `${id}-agent-3`, text: `Older ${index} last reply`, phase: null, memoryCitation: null, delivery: null, questions: null },
+    { type: 'agentMessage', id: `${id}-agent-3`, text: `Older ${index} last reply`, phase: null, ...agentMessageDefaults },
   ]);
 }
 
@@ -156,7 +157,7 @@ describe('CodexHost', () => {
     transport.emitNotification('item/agentMessage/delta', { threadId: 'thread-existing', turnId: 'turn-live', itemId: 'agent-live', delta: ' value = 1;\n```' });
     transport.emitNotification('item/completed', {
       threadId: 'thread-existing', turnId: 'turn-live', completedAtMs: 1_000,
-      item: { type: 'agentMessage', id: 'agent-live', text: 'Working **on the renderer**.\n\n```ts\nconst value = 1;\n```\n\nDone.', phase: null, memoryCitation: null, delivery: null, questions: null },
+      item: { type: 'agentMessage', id: 'agent-live', text: 'Working **on the renderer**.\n\n```ts\nconst value = 1;\n```\n\nDone.', phase: null, ...agentMessageDefaults },
     });
     expect(liveText(replica.getSnapshot().messages)).toEqual([
       { type: 'text', text: 'Working **on the renderer**.\n\n```ts\nconst value = 1;\n```\n\nDone.', itemId: 'agent-live' },
@@ -199,10 +200,10 @@ describe('CodexHost', () => {
     });
     history.turns.push(turn('turn-live', 'completed', [
       userItem('initial', 0, 'Build the UI'),
-      { type: 'agentMessage', id: 'agent-live', text: 'Working **on the renderer**.\n\n```ts\nconst value = 1;\n```\n\nDone.', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-live', text: 'Working **on the renderer**.\n\n```ts\nconst value = 1;\n```\n\nDone.', phase: null, ...agentMessageDefaults },
       userItem('steer-one', 1, 'Focus on the renderer'),
       userItem('steer-two', 2, 'And preserve paragraphs'),
-      ...(subsequentItem ? [{ type: 'agentMessage' as const, id: 'agent-next', text: 'Following the new direction.', phase: null, memoryCitation: null, delivery: null, questions: null }] : []),
+      ...(subsequentItem ? [{ type: 'agentMessage' as const, id: 'agent-next', text: 'Following the new direction.', phase: null, ...agentMessageDefaults }] : []),
     ]));
     await host.conversation('thread-existing').load();
     expect(liveText(host.getSnapshot().messages)).toEqual(liveText(conversationSnapshot.messages));
@@ -220,7 +221,7 @@ describe('CodexHost', () => {
         source: 'unifiedExecInteraction', status: 'completed', commandActions: [], aggregatedOutput: 'passed', exitCode: 0,
         durationMs: 20,
       },
-      { type: 'agentMessage', id: 'agent-first', text: 'First reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-first', text: 'First reply', phase: null, ...agentMessageDefaults },
     ]);
     const secondTurn = turn('turn-second', 'completed', [
       { type: 'userMessage', id: 'user-second', clientId: null, content: [{ type: 'text', text: 'Second', text_elements: [] }] },
@@ -230,7 +231,7 @@ describe('CodexHost', () => {
         source: 'unifiedExecInteraction', status: 'completed', commandActions: [], aggregatedOutput: 'passed', exitCode: 0,
         durationMs: 20,
       },
-      { type: 'agentMessage', id: 'agent-second', text: 'Second reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-second', text: 'Second reply', phase: null, ...agentMessageDefaults },
     ]);
     const remainingFullPage = deferred<v2.ThreadTurnsListResponse>();
     const transport = new MockCodexAppServer({
@@ -298,7 +299,7 @@ describe('CodexHost', () => {
   it('emits chronological non-cumulative batches during background hydration', async () => {
     const initialTurn = turn('turn-initial', 'completed', [
       { type: 'userMessage', id: 'user-initial', clientId: null, content: [{ type: 'text', text: 'Initial', text_elements: [] }] },
-      { type: 'agentMessage', id: 'agent-initial', text: 'Initial reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-initial', text: 'Initial reply', phase: null, ...agentMessageDefaults },
     ]);
     const olderTurns = Array.from({ length: 5 }, (_, index) => historyTurn(`turn-older-${index}`, index));
     const remainingPage = deferred<v2.ThreadTurnsListResponse>();
@@ -354,7 +355,7 @@ describe('CodexHost', () => {
   it('keeps older history demand-paged by default', async () => {
     const initialTurn = turn('turn-initial', 'completed', [
       { type: 'userMessage', id: 'user-initial', clientId: null, content: [{ type: 'text', text: 'Initial', text_elements: [] }] },
-      { type: 'agentMessage', id: 'agent-initial', text: 'Initial reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-initial', text: 'Initial reply', phase: null, ...agentMessageDefaults },
     ]);
     const olderTurn = historyTurn('turn-older', 1);
     const oldestTurn = historyTurn('turn-oldest', 0);
@@ -559,7 +560,7 @@ describe('CodexHost', () => {
       });
     transport.emitNotification('item/started', {
         threadId: 'thread-existing', turnId: 'turn-live', startedAtMs: 1,
-        item: { mcpAppUi: null, readOnlyHint: null,
+        item: { ...mcpEnvironment, mcpAppUi: null, readOnlyHint: null,
           type: 'mcpToolCall', id: 'mcp-live', server: 'tools', tool: 'run', status: 'inProgress',
           arguments: {}, appContext: null, pluginId: null, result: null, error: null, durationMs: null,
         },
@@ -691,12 +692,11 @@ describe('CodexHost', () => {
         threadId: 'thread-existing',
         turnId: 'turn-live',
         startedAtMs: 1,
-        item: { delivery: null, questions: null,
+        item: { ...agentMessageDefaults,
           type: 'agentMessage',
           id: 'agent-final',
           text: '',
           phase: 'final_answer',
-          memoryCitation: null,
         },
       });
     transport.emitNotification('item/agentMessage/delta', {
@@ -727,7 +727,7 @@ describe('CodexHost', () => {
     transport.emitNotification('item/started', {
       threadId: 'thread-existing', turnId: 'turn-live', startedAtMs: 2,
       item: { type: 'agentMessage', id: 'resumed-commentary', text: '', phase: 'commentary',
-        memoryCitation: null, delivery: null, questions: null },
+        ...agentMessageDefaults },
     });
     expect(replica.getSnapshot().messages.at(-1)?.parts.at(-1)).toStrictEqual({
       type: 'text', text: '', itemId: 'resumed-commentary', phase: 'commentary',

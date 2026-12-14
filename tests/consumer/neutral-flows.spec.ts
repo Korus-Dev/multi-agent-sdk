@@ -7,6 +7,7 @@ import { } from '../../src';
 import { createInternalHarness } from '../../src/internal';
 import type { Harness, HarnessEvent, Session } from '../../src';
 import { MockCodexAppServer, requestsFor, resumeResponse, thread, turn } from '../codex/helpers/host-fixture';
+import { agentMessageDefaults } from '../codex/helpers/protocol-defaults';
 import { createQueryHarness } from '../native/claude/sdk-query-fixture';
 import * as cursorRuntime from '../../src/providers/cursor/runtime';
 import { writeAntigravityRuntimeFixture } from '../native/antigravity/session-fixture';
@@ -18,7 +19,7 @@ it('Codex: CPA consumer observes native messages and completion through neutral 
     'thread/start': () => resumeResponse(thread('tax-session', false)),
     'thread/name/set': () => ({}),
     'thread/settings/update': () => ({}),
-    'turn/start': () => ({ turn: turn('tax-turn', 'completed', [{ type: 'agentMessage', id: 'answer', text: 'Ledger verified.', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null }]) }),
+    'turn/start': () => ({ turn: turn('tax-turn', 'completed', [{ type: 'agentMessage', id: 'answer', text: 'Ledger verified.', phase: 'final_answer', ...agentMessageDefaults }]) }),
   });
   const driver = createInternalHarness('codex', { client: { name: 'cpa' }, codex: { host: { client: new CodexAppServerClient(transport) } } });
   const input = { id: 'tax', folder: '/accounting' }; const original = structuredClone(input);
@@ -26,7 +27,7 @@ it('Codex: CPA consumer observes native messages and completion through neutral 
   try {
     const admission = await driver.sendPrompt(session, 'Reconcile ledger');
     expect(admission).toMatchObject({ session, turnId: 'tax-turn' });
-    transport.emitNotification('item/completed', { completedAtMs: 1, threadId: 'tax-session', turnId: 'tax-turn', item: { type: 'agentMessage', id: 'answer', text: 'Ledger verified.', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null } });
+    transport.emitNotification('item/completed', { completedAtMs: 1, threadId: 'tax-session', turnId: 'tax-turn', item: { type: 'agentMessage', id: 'answer', text: 'Ledger verified.', phase: 'final_answer', ...agentMessageDefaults } });
     transport.emitNotification('turn/completed', { threadId: 'tax-session', turn: turn('tax-turn', 'completed', []) });
     await expect.poll(() => text(driver, session)).toContain('Ledger verified.');
     expect(driver.readSession(session).busy).toBe(false);

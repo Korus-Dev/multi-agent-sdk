@@ -3,6 +3,7 @@ import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import type { CodexEvent } from '../../src/internal';
 import { MockCodexAppServer, deferred, lastRequest, requestsFor, resumeResponse, testModel, thread, turn } from './helpers/host-fixture';
+import { accountReadDefaults, accountUpdateDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHost', () => {
   it('reports a failed post-login account refresh on the host', async () => {
@@ -10,7 +11,7 @@ describe('CodexHost', () => {
     const transport = new MockCodexAppServer({
       'account/read': () => {
         accountReadCount += 1;
-        if (accountReadCount === 1) return { workspaceRouting: null, account: null, requiresOpenaiAuth: true };
+        if (accountReadCount === 1) return { ...accountReadDefaults, account: null };
         throw new Error('post-login account refresh failed');
       },
     });
@@ -34,7 +35,7 @@ describe('CodexHost', () => {
     let account: v2.Account | null = null;
     const models = deferred<v2.ModelListResponse>();
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
       'model/list': () => models.promise,
       'thread/list': () => ({ readStates: null, backwardsCursor: null, data: [], nextCursor: null }),
       'thread/start': () => resumeResponse(thread('thread-new', false)),
@@ -80,7 +81,7 @@ describe('CodexHost', () => {
       type: 'chatgpt', workspaceName: workspace ? 'First' : null, email: 'account-a@example.test', planType: 'pro',
     };
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
       'thread/list': () => ({ readStates: null, backwardsCursor: null,
         data: account.email?.startsWith('account-a') && account.workspaceName !== 'Second' ? [thread('thread-existing', false)] : [],
         nextCursor: null,
@@ -99,7 +100,7 @@ describe('CodexHost', () => {
     const expectedAccount = { type: 'chatgpt' as const, email: workspace ? 'account-a@example.test' : 'account-b@example.test', planType: 'plus', ...(workspace ? { workspaceName: 'Second' } : {}) };
     account = { ...expectedAccount, planType: 'plus', workspaceName: workspace ? 'Second' : null };
     events.length = 0;
-    transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: 'plus' });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: 'plus' });
 
     await vi.waitFor(() => expect(host.getSnapshot()).toMatchObject({
       authentication: {
@@ -130,7 +131,7 @@ describe('CodexHost', () => {
     const transport = new MockCodexAppServer({
       'account/read': () => {
         if (failAccountRead) throw new Error('account temporarily unavailable');
-        return { workspaceRouting: null, account, requiresOpenaiAuth: true };
+        return { ...accountReadDefaults, account };
       },
       'thread/list': () => ({ readStates: null, backwardsCursor: null,
         data: account.email?.startsWith('account-a') ? [thread('thread-existing', false)] : [],
@@ -142,7 +143,7 @@ describe('CodexHost', () => {
     expect(host.getSnapshot().activeConversationId).toBe('thread-existing');
 
     failAccountRead = true;
-    transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: 'pro' });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: 'pro' });
     await vi.waitFor(() => expect(host.getSnapshot().authentication).toMatchObject({
       status: 'error',
       account: { email: 'account-a@example.test' },
@@ -163,7 +164,7 @@ describe('CodexHost', () => {
   it('does not invalidate conversation state for metadata changes on the same account', async () => {
     let account: v2.Account = { type: 'chatgpt', workspaceName: null, email: 'same@example.test', planType: 'plus' };
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
     });
     const host = new CodexHost({ client: new CodexAppServerClient(transport) });
     await host.connect();
@@ -171,7 +172,7 @@ describe('CodexHost', () => {
     const resumeCount = requestsFor(transport, 'thread/resume').length;
 
     account = { type: 'chatgpt', workspaceName: null, email: 'same@example.test', planType: 'pro' };
-    transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: 'pro' });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: 'pro' });
     await vi.waitFor(() => expect(host.getSnapshot().authentication.account).toMatchObject({ planType: 'pro' }));
 
     expect(host.getSnapshot()).toMatchObject({
@@ -184,7 +185,7 @@ describe('CodexHost', () => {
   it('deduplicates concurrent managed ChatGPT login starts', async () => {
     const login = deferred<v2.LoginAccountResponse>();
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account: null, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account: null }),
       'account/login/start': () => login.promise,
     });
     const host = new CodexHost({ client: new CodexAppServerClient(transport) });
@@ -209,7 +210,7 @@ describe('CodexHost', () => {
   it('starts a managed ChatGPT device-code login on a headless host', async () => {
     let account: v2.Account | null = null;
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
       'account/login/start': () => ({
         type: 'chatgptDeviceCode',
         loginId: ' device-login ',
@@ -253,7 +254,7 @@ describe('CodexHost', () => {
     let attempt = 0;
     const firstAttempt = deferred<v2.LoginAccountResponse>();
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account: null, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account: null }),
       'account/login/start': () => {
         attempt += 1;
         if (attempt === 1) return firstAttempt.promise;
@@ -316,7 +317,7 @@ describe('CodexHost', () => {
 
     for (const [response, message] of cases) {
       const transport = new MockCodexAppServer({
-        'account/read': () => ({ workspaceRouting: null, account: null, requiresOpenaiAuth: true }),
+        'account/read': () => ({ ...accountReadDefaults, account: null }),
         'account/login/start': () => response,
       });
       const host = new CodexHost({ client: new CodexAppServerClient(transport) });
@@ -336,21 +337,20 @@ describe('CodexHost', () => {
     const transport = new MockCodexAppServer({
       'account/read': () => {
         accountReadCount += 1;
-        if (accountReadCount === 1) return { workspaceRouting: null, account: null, requiresOpenaiAuth: true };
+        if (accountReadCount === 1) return { ...accountReadDefaults, account: null };
         if (accountReadCount === 2) return staleRefresh.promise;
-        return { workspaceRouting: null,
+        return { ...accountReadDefaults,
           account: { type: 'chatgpt', workspaceName: null, email: 'fresh@example.test', planType: 'plus' },
-          requiresOpenaiAuth: true,
         };
       },
     });
     const host = new CodexHost({ client: new CodexAppServerClient(transport) });
     await host.connect();
 
-    transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: null });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: null });
     await vi.waitFor(() => expect(requestsFor(transport, 'account/read')).toHaveLength(2));
     transport.emitNotification('account/login/completed', { onboardingEntrypoint: null, loginId: 'login-trailing', success: true, error: null });
-    staleRefresh.resolve({ workspaceRouting: null, account: null, requiresOpenaiAuth: true });
+    staleRefresh.resolve({ ...accountReadDefaults, account: null });
 
     await vi.waitFor(() => expect(host.getSnapshot()).toMatchObject({
       authentication: {
@@ -368,18 +368,17 @@ describe('CodexHost', () => {
     const transport = new MockCodexAppServer({
       'account/read': () => {
         accountReadCount += 1;
-        if (accountReadCount === 1) return { workspaceRouting: null, account: null, requiresOpenaiAuth: true };
+        if (accountReadCount === 1) return { ...accountReadDefaults, account: null };
         if (accountReadCount === 2) return staleRefresh.promise;
-        return { workspaceRouting: null,
+        return { ...accountReadDefaults,
           account: { type: 'chatgpt', workspaceName: null, email: 'recovered@example.test', planType: 'plus' },
-          requiresOpenaiAuth: true,
         };
       },
     });
     const host = new CodexHost({ client: new CodexAppServerClient(transport) });
     await host.connect();
 
-    transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: null });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: null });
     await vi.waitFor(() => expect(requestsFor(transport, 'account/read')).toHaveLength(2));
     transport.emitNotification('account/login/completed', { onboardingEntrypoint: null, loginId: 'login-after-error', success: true, error: null });
     staleRefresh.reject(new Error('superseded account read failed'));
@@ -400,13 +399,13 @@ describe('CodexHost', () => {
       type: 'chatgpt', workspaceName: null, email: 'before@example.test', planType: 'pro',
     };
     const transport = new MockCodexAppServer({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
     });
     const host = new CodexHost({ client: new CodexAppServerClient(transport) });
     await host.connect();
 
     account = { type: 'apiKey' };
-    transport.emitNotification('account/updated', { authMode: 'apikey', planType: null });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'apikey', planType: null });
     await vi.waitFor(() => expect(host.getSnapshot().authentication.account).toStrictEqual({ type: 'apiKey' }));
     expect(requestsFor(transport, 'account/read')).toHaveLength(2);
     expect(transport.sent.some((message) => 'method' in message && message.method === 'getAuthStatus')).toBe(false);
@@ -416,8 +415,8 @@ describe('CodexHost', () => {
     let signedOut = false;
     const transport = new MockCodexAppServer({
       'account/read': () => signedOut
-        ? { workspaceRouting: null, account: null, requiresOpenaiAuth: true }
-        : { workspaceRouting: null, account: { type: 'apiKey' }, requiresOpenaiAuth: true },
+        ? { ...accountReadDefaults, account: null }
+        : { ...accountReadDefaults, account: { type: 'apiKey' } },
       'account/login/start': () => ({ type: 'chatgpt', loginId: 'login-2', authUrl: 'file:///tmp/nope' }),
       'account/login/cancel': () => ({ status: 'canceled' }),
       'account/logout': () => {

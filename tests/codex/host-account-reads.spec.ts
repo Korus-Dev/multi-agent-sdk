@@ -3,6 +3,7 @@ import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import type { CodexEvent } from '../../src/internal';
 import { deferred, MockCodexAppServer } from './helpers/host-fixture';
+import { accountUpdateDefaults } from './helpers/protocol-defaults';
 
 const bucket: v2.RateLimitSnapshot = {
   limitId: 'codex', limitName: null, primary: null, secondary: null,
@@ -128,7 +129,7 @@ describe('CodexHost account reads', () => {
       const read = host.readRateLimits();
       const rejection = expect(read).rejects.toThrow('Account changed');
       await vi.waitFor(() => expect(transport.requests('account/rateLimits/read')).toHaveLength(2));
-      transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: 'pro' });
+      transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: 'pro' });
       events.length = 0;
       pending.resolve({ ...response, rateLimitResetCredits: { availableCount: 99n, credits: [] } });
       await rejection;

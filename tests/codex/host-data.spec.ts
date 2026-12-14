@@ -226,7 +226,7 @@ describe('Codex host data codecs', () => {
       accountId: null, rateLimitUpsell: null, ordinaryUsageAllowed: null,
     }).rateLimitResetCredits).toBeNull();
 
-    const individual = { limit: '10', used: '2', remainingPercent: 80, resetsAt: 10 };
+    const individual = { unit: 'credit' as const, limit: '10', used: '2', remainingPercent: 80, resetsAt: 10 };
     const mapped = hostRateLimits({
       rateLimits: rateSnapshot({ individualLimit: individual }),
       rateLimitsByLimitId: null,

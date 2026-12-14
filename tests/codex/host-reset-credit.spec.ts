@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import { deferred, MockCodexAppServer } from './helpers/host-fixture';
+import { accountUpdateDefaults } from './helpers/protocol-defaults';
 
 const method = 'account/rateLimitResetCredit/consume';
 
@@ -62,7 +63,7 @@ it('rejects a stale-account consume result without retrying', async () => {
     const consume = host.consumeRateLimitResetCredit({ idempotencyKey: 'uncertain-attempt' });
     const rejected = expect(consume).rejects.toThrow('Account changed');
     await vi.waitFor(() => expect(transport.requests(method)).toHaveLength(1));
-    transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: 'pro' });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: 'pro' });
     pending.resolve({ outcome: 'reset' });
     await rejected;
     expect(transport.requests(method)).toHaveLength(1);

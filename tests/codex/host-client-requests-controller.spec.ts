@@ -3,12 +3,13 @@ import { CodexHostClientRequestsController } from '../../src/providers/codex/hos
 import { initialAuthentication } from '../../src/providers/codex/host-authentication';
 import { createThreadRuntime, initialHostSnapshot } from '../../src/providers/codex/host-runtime';
 import { connectHost } from './helpers/host-fixture';
+import { mcpEnvironment } from './helpers/protocol-defaults';
 
 const threadId = 'thread-existing';
 const question = { id: 'q', header: 'Question', question: 'Continue?', isOther: false, isSecret: false, options: null };
 const ask = { threadId, turnId: 'turn', itemId: 'ask', isBlocking: true, autoResolutionMs: null, questions: [question] };
 const form = {
-  threadId, turnId: null, serverName: 'calendar', mode: 'form', message: '',
+  ...mcpEnvironment, threadId, turnId: null, serverName: 'calendar', mode: 'form', message: '',
   requestedSchema: { type: 'object', properties: {} },
   _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'list' },
 } as const;
@@ -132,7 +133,7 @@ describe('Codex client requests', () => {
       threadId, turnId: 'live', startedAtMs: 1, item: {
         type: 'mcpToolCall', id: 'existing', server: 'calendar', tool: 'list', status: 'inProgress',
         arguments: {}, appContext: null, pluginId: 'plugin', result: null, error: null, durationMs: null,
-        mcpAppUi: null, readOnlyHint: null,
+        ...mcpEnvironment, mcpAppUi: null, readOnlyHint: null,
       },
     });
     transport.emitServerRequest('again', 'mcpServer/elicitation/request', { ...form, message: ' Confirm this ' });

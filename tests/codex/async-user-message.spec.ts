@@ -4,12 +4,12 @@ import { createInternalHarness } from '../../src/internal';
 import { codexItemToConversationMessage } from '../../src/providers/codex/codex-conversation-history';
 import { codexThreadItemToToolPart } from '../../src/providers/codex/codex-tool-part-adapter';
 import { MockCodexAppServer, requestsFor, resumeResponse, thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 // Codex marks an async reply as final_answer even while the same turn keeps running.
 type AgentMessage = Extract<v2.ThreadItem, { type: 'agentMessage' }>;
 const message = (overrides: Partial<AgentMessage> = {}): AgentMessage => ({
-  type: 'agentMessage', id: 'call-1', text: 'The dots are matched features.', phase: 'final_answer', memoryCitation: null,
-  delivery: 'async', questions: null, ...overrides,
+  type: 'agentMessage', id: 'call-1', text: 'The dots are matched features.', phase: 'final_answer', ...agentMessageDefaults, delivery: 'async', questions: null, ...overrides,
 });
 const deliveredAtMs = 1_797_184_955_353;
 const reply = { type: 'text', itemId: 'call-1', text: 'The dots are matched features.', phase: 'partial_answer' };

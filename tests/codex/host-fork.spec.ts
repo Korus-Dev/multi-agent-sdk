@@ -6,11 +6,13 @@ import {
   MockCodexAppServer,
   lastRequest,
   lastResponse,
+  listedTurn,
   requestsFor,
   resumeResponse,
   thread,
   turn,
 } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHost conversation forks', () => {
   it.each(['latest', 'turn'] as const)(
@@ -199,7 +201,7 @@ describe('CodexHost conversation forks', () => {
       forkNextCursor: 'fork-older',
       forkOlderTurns: [turn('turn-forked-older', 'completed', [
         { type: 'userMessage', id: 'forked-older-user', clientId: null, content: [{ type: 'text', text: 'Older fork prompt', text_elements: [] }] },
-        { type: 'agentMessage', id: 'forked-older-agent', text: 'Older fork reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+        { type: 'agentMessage', id: 'forked-older-agent', text: 'Older fork reply', phase: null, ...agentMessageDefaults },
       ])],
     });
     const host = new CodexHost({
@@ -223,11 +225,11 @@ describe('CodexHost conversation forks', () => {
       sourceTurns: [
         turn('turn-one', 'completed', [
           { type: 'userMessage', id: 'user-one', clientId: null, content: [{ type: 'text', text: 'First', text_elements: [] }] },
-          { type: 'agentMessage', id: 'agent-one', text: 'First reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+          { type: 'agentMessage', id: 'agent-one', text: 'First reply', phase: null, ...agentMessageDefaults },
         ]),
         turn('turn-two', 'completed', [
           { type: 'userMessage', id: 'user-two', clientId: null, content: [{ type: 'text', text: 'Second', text_elements: [] }] },
-          { type: 'agentMessage', id: 'agent-two', text: 'Second reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+          { type: 'agentMessage', id: 'agent-two', text: 'Second reply', phase: null, ...agentMessageDefaults },
         ]),
       ],
     });
@@ -251,7 +253,7 @@ describe('CodexHost conversation forks', () => {
       sourceTurns: [
         turn('turn-one', 'completed', [
           { type: 'userMessage', id: 'user-one', clientId: null, content: [{ type: 'text', text: 'First', text_elements: [] }] },
-          { type: 'agentMessage', id: 'agent-one', text: 'First reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+          { type: 'agentMessage', id: 'agent-one', text: 'First reply', phase: null, ...agentMessageDefaults },
         ]),
         turn('turn-two', 'completed', [
           {
@@ -261,7 +263,7 @@ describe('CodexHost conversation forks', () => {
               { type: 'localImage', path: '/tmp/second.png' },
             ],
           },
-          { type: 'agentMessage', id: 'agent-two', text: 'Second reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+          { type: 'agentMessage', id: 'agent-two', text: 'Second reply', phase: null, ...agentMessageDefaults },
         ]),
       ],
     });
@@ -287,14 +289,14 @@ function forkTransport(overrides: {
   reasoningEffort?: string | null;
   sourceTurns?: v2.Turn[];
   forkNextCursor?: string | null;
-  forkOlderTurns?: v2.Turn[];
+  forkOlderTurns?: v2.ThreadTurnsListResponse['data'];
 } = {}): MockCodexAppServer {
   const forkedTurn = turn('turn-forked-history', 'completed', [
     {
       type: 'userMessage', id: 'forked-user', clientId: null,
       content: [{ type: 'text', text: 'Forked request', text_elements: [] }],
     },
-    { type: 'agentMessage', id: 'forked-agent', text: 'Forked reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+    { type: 'agentMessage', id: 'forked-agent', text: 'Forked reply', phase: null, ...agentMessageDefaults },
   ]);
   return new MockCodexAppServer({
     'turn/start': () => ({ turn: turn('turn-live', 'inProgress', []) }),
@@ -321,7 +323,7 @@ function forkTransport(overrides: {
       const { threadId, cursor } = params as { threadId: string; cursor: string | null };
       if (threadId !== 'thread-forked') {
         return {
-          data: overrides.sourceTurns ?? thread('thread-existing', true).turns,
+          data: (overrides.sourceTurns ?? thread('thread-existing', true).turns).map(listedTurn),
           nextCursor: null,
           backwardsCursor: null,
         };

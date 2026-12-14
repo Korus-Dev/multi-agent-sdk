@@ -486,8 +486,11 @@ export class CodexHost {
     this.client.onServerRequest('attestation/generate', (_request, responder) => {
       responder.reject({ code: -32601, message: 'Client attestation must be provided by the host application' });
     });
-    this.client.onServerRequest('currentTime/read', (_request, responder) => {
+    // Older app servers still ask for the clock after this method left the generated schema.
+    this.client.onAnyServerRequest(({ method }: { method: string }, responder) => {
+      if (method !== 'currentTime/read') return false;
       responder.resolve({ currentTimeAt: Math.floor(Date.now() / 1000) });
+      return true;
     });
   }
 

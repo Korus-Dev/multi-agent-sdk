@@ -6,6 +6,7 @@ import { initialAuthentication } from '../../src/providers/codex/host-authentica
 import { initialHostSnapshot } from '../../src/providers/codex/host-runtime';
 import { CodexHostTextGenerationController } from '../../src/providers/codex/host-text-generation-controller';
 import { thread, turn } from './helpers/host-fixture';
+import { accountUpdateDefaults, agentMessageDefaults } from './helpers/protocol-defaults';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -213,7 +214,7 @@ describe('CodexHostTextGenerationController', () => {
       .toBe(true);
     expect(setup.controller.handleNotification(notification('thread/deleted', { threadId: 'deleted' })))
       .toBe(false);
-    expect(setup.controller.handleNotification(notification('account/updated', { authMode: 'chatgpt' })))
+    expect(setup.controller.handleNotification(notification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt' })))
       .toBe(false);
   });
 
@@ -514,7 +515,7 @@ function model(options: {
 }
 
 function agentMessage(text: string): v2.ThreadItem {
-  return { type: 'agentMessage', id: `agent-${text}`, text, phase: null, memoryCitation: null, delivery: null, questions: null };
+  return { type: 'agentMessage', id: `agent-${text}`, text, phase: null, ...agentMessageDefaults };
 }
 
 function turnWithMessage(id: string, status: v2.TurnStatus, text: string) {

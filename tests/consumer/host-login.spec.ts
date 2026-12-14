@@ -2,8 +2,9 @@ import { expect, it } from 'vitest';
 import { CodexAppServerClient } from '@korus-dev/codex-sdk';
 import { createInternalHarness } from '../../src/internal';
 import { MockCodexAppServer, lastRequest } from '../codex/helpers/host-fixture';
+import { accountReadDefaults } from '../codex/helpers/protocol-defaults';
 
-const signedOut = () => ({ workspaceRouting: null, account: null, requiresOpenaiAuth: true });
+const signedOut = () => ({ ...accountReadDefaults, account: null });
 const codexHost = (transport: MockCodexAppServer) => createInternalHarness('codex', { client: { name: 'login' }, codex: { host: { client: new CodexAppServerClient(transport) } } });
 
 it('Codex login: a browser login starts the managed flow and returns a neutral login handle', async () => {

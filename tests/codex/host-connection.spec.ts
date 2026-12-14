@@ -4,6 +4,7 @@ import { CodexHost, type CodexHostOptions } from '../../src/providers/codex';
 import type { HarnessDiagnostic } from '../../src/diagnostics';
 import type { CodexEvent } from '../../src/internal';
 import { configRequirements, MockCodexAppServer, deferred, pluginSummary, resumeResponse, testModel, thread, turn } from './helpers/host-fixture';
+import { accountReadDefaults, accountUpdateDefaults } from './helpers/protocol-defaults';
 import type { MockCodexAppServerHandlers } from './helpers/mock-codex-app-server';
 
 function connection(
@@ -174,7 +175,7 @@ describe('CodexHost', () => {
   it('clears the previous account before reconnecting signed out or as another user', async () => {
     let account: v2.Account | null = { type: 'apiKey' };
     const { host, transport } = connection({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
       'thread/settings/update': () => ({}),
       'turn/start': () => ({ turn: turn('in-flight', 'inProgress', []) }),
     });
@@ -261,12 +262,12 @@ describe('CodexHost', () => {
 
   it('ignores the initial account read if a newer notification already signed out', async () => {
     const initial = deferred<v2.GetAccountResponse>();
-    const signedOut = { workspaceRouting: null, account: null, requiresOpenaiAuth: true };
+    const signedOut = { ...accountReadDefaults, account: null };
     let reads = 0;
     const { host, transport } = connection({ 'account/read': () => ++reads === 1 ? initial.promise : signedOut });
     const connecting = host.connect();
     await vi.waitFor(() => expect(reads).toBe(1));
-    transport.emitNotification('account/updated', { authMode: null, planType: null });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: null, planType: null });
     await vi.waitFor(() => expect(host.getSnapshot().authentication.status).toBe('loaded'));
     initial.resolve({ ...signedOut, account: { type: 'apiKey' } });
     await expect(connecting).resolves.toMatchObject({ status: 'ready', authentication: { account: null }, conversations: [] });
@@ -280,7 +281,7 @@ describe('CodexHost', () => {
     const started = deferred<void>();
     let account: v2.Account | null = { type: 'apiKey' };
     const { host, transport } = connection({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
       'model/list': async () => {
         await listing.promise;
         return { data: [testModel('test', 'test', true)], nextCursor: null };
@@ -307,7 +308,7 @@ describe('CodexHost', () => {
     if (change === 'signed out') account = null;
     if (change === 'switched') account = { type: 'chatgpt', email: 'next@example.test', planType: 'pro', workspaceName: null };
     transport.emitNotification('account/updated', {
-      authMode: !account ? null : account.type === 'chatgpt' ? 'chatgpt' : 'apikey',
+      ...accountUpdateDefaults, authMode: !account ? null : account.type === 'chatgpt' ? 'chatgpt' : 'apikey',
       planType: account?.type === 'chatgpt' ? account.planType : null,
     });
     try {
@@ -336,7 +337,7 @@ describe('CodexHost', () => {
     const resume = deferred<v2.ThreadResumeResponse>();
     let account: v2.Account | null = { type: 'apiKey' };
     const { host, transport } = connection({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
       'thread/resume': () => resume.promise,
     });
     const histories: string[] = [];
@@ -346,7 +347,7 @@ describe('CodexHost', () => {
     const connecting = host.connect();
     await vi.waitFor(() => expect(transport.requests('thread/resume')).toHaveLength(1));
     account = null;
-    transport.emitNotification('account/updated', { authMode: null, planType: null });
+    transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: null, planType: null });
     await vi.waitFor(() => expect(host.getSnapshot().authentication).toMatchObject({ status: 'loaded', account: null }));
     const signedOut = host.getSnapshot();
     resume.resolve(resumeResponse(thread('thread-existing', true)));
@@ -376,7 +377,7 @@ describe('CodexHost', () => {
       'account/read': async () => {
         if (refreshing && action === 'account update') await pending.promise;
         return {
-          workspaceRouting: null, requiresOpenaiAuth: true,
+          ...accountReadDefaults,
           account: { type: 'chatgpt', workspaceName: null, email: 'test@example.test', planType: refreshing ? 'pro' : 'plus' },
         };
       },
@@ -394,7 +395,7 @@ describe('CodexHost', () => {
 
     refreshing = true;
     const refresh = action === 'logout' ? host.logout()
-      : transport.emitNotification('account/updated', { authMode: 'chatgpt', planType: 'pro' });
+      : transport.emitNotification('account/updated', { ...accountUpdateDefaults, authMode: 'chatgpt', planType: 'pro' });
     const blockedRequest = action === 'logout' ? 'thread/list' : 'account/read';
     await vi.waitFor(() => expect(transport.requests(blockedRequest)).toHaveLength(2));
     const skills = host.listSkills();
@@ -554,7 +555,7 @@ describe('CodexHost', () => {
   it('connects signed out and becomes fully usable after managed ChatGPT login completes', async () => {
     let account: v2.Account | null = null;
     const { host, transport } = connection({
-      'account/read': () => ({ workspaceRouting: null, account, requiresOpenaiAuth: true }),
+      'account/read': () => ({ ...accountReadDefaults, account }),
       'account/login/start': () => ({
         type: 'chatgpt',
         loginId: 'login-1',

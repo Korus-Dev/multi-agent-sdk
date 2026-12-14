@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { v2 } from '@korus-dev/codex-sdk';
-import { connectHost, deferred, resumeResponse, testGoal, thread, turn } from './helpers/host-fixture';
+import { connectHost, deferred, listedTurn, resumeResponse, testGoal, thread, turn } from './helpers/host-fixture';
+import { accountReadDefaults, agentMessageDefaults } from './helpers/protocol-defaults';
 
 const noSelection = { autoSelectFirstConversation: false };
 
@@ -117,7 +118,7 @@ describe('Codex conversation lifecycle', () => {
     const folders: (string | undefined)[] = [];
     let account: v2.Account = { type: 'apiKey' };
     const { host, transport } = await connectHost({
-      'account/read': () => ({ account, requiresOpenaiAuth: true, workspaceRouting: null }),
+      'account/read': () => ({ account, ...accountReadDefaults }),
     }, {
       ...noSelection, extensions: [{ configureConversation: async ({ cwd }) => {
         const index = folders.push(cwd) - 1;
@@ -212,7 +213,7 @@ describe('Codex conversation lifecycle', () => {
         return { ...response, initialTurnsPage: null };
       },
       'thread/turns/list': () => ({
-        data: [turn('now', 'inProgress', []), ...thread('live', true).turns], nextCursor: 'older', backwardsCursor: null,
+        data: [turn('now', 'inProgress', []), ...thread('live', true).turns.map(listedTurn)], nextCursor: 'older', backwardsCursor: null,
       }),
     }, noSelection);
     const chat = host.conversation('live');
@@ -243,7 +244,7 @@ describe('Codex conversation lifecycle', () => {
     const marker = { type: 'contextCompaction', id: 'marker' } as const;
     transport.emitNotification('item/started', { threadId: 'chat', turnId: 't', startedAtMs: 1, item: marker });
     const agent = (id: string): v2.ThreadItem => ({
-      type: 'agentMessage', id, text: id, phase: null, memoryCitation: null, delivery: null, questions: null,
+      type: 'agentMessage', id, text: id, phase: null, ...agentMessageDefaults,
     });
     resume.resolve(resumeResponse({
       ...thread('chat', false), status: { type: 'active', activeFlags: [] },

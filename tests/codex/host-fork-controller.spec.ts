@@ -6,6 +6,7 @@ import { initialAuthentication } from '../../src/providers/codex/host-authentica
 import { CodexHostForkController } from '../../src/providers/codex/host-fork-controller';
 import { createThreadRuntime, initialHostSnapshot } from '../../src/providers/codex/host-runtime';
 import { thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHostForkController', () => {
   it('rejects an unbounded fork while the source has an active turn', async () => {
@@ -461,8 +462,7 @@ function turnWithMessages(id: string, user: string, assistant: string, status: v
     content: [{ type: 'text', text: user, text_elements: [] }],
   }];
   if (assistant) items.push({
-    type: 'agentMessage', id: `agent-${id}`, text: assistant, phase: null, memoryCitation: null,
-    delivery: null, questions: null,
+    type: 'agentMessage', id: `agent-${id}`, text: assistant, phase: null, ...agentMessageDefaults,
   });
   return turn(id, status, items);
 }

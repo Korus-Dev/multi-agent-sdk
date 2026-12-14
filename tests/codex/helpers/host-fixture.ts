@@ -7,6 +7,7 @@ import {
   MockCodexAppServer as StrictMockCodexAppServer,
   type MockCodexAppServerHandlers,
 } from './mock-codex-app-server';
+import { accountReadDefaults, agentMessageDefaults, turnDefaults } from './protocol-defaults';
 
 export const generatedPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -71,17 +72,21 @@ const standardMutationHandlers = {
   'thread/revert': () => ({ thread: thread('thread-existing', false), turnsBackwardsCursor: null, itemsBackwardsCursor: null }),
 } satisfies MockCodexAppServerHandlers;
 
+const accessPrograms = () => ({ cyber: [], daybreakAvailability: 'default' as const });
+const threadDefaults = { attachedToThreadId: null, daybreakProgramPropagationEnrolled: null };
+const configDefaults = { allowedModelProviders: null };
+const settingsDefaults = { environments: null };
+
 const defaultHandlers: MockCodexAppServerHandlers = {
   initialize: () => ({
     userAgent: 'test', codexHome: '/tmp/codex', platformFamily: 'unix', platformOs: 'macos',
   }),
-  'account/read': () => ({ workspaceRouting: null,
+  'account/read': () => ({ ...accountReadDefaults,
       account: { type: 'chatgpt', workspaceName: null, email: 'test@example.test', planType: 'pro' },
-      requiresOpenaiAuth: true,
     }),
   'model/list': () => ({
       data: [
-        { availableAccessPrograms: { cyber: [] },
+        { availableAccessPrograms: accessPrograms(),
           id: 'gpt-5', model: 'gpt-5', upgrade: null, upgradeInfo: null, availabilityNux: null,
           displayName: 'GPT-5', description: 'Test model', modelSpecialty: null, hidden: false,
           supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
@@ -89,7 +94,7 @@ const defaultHandlers: MockCodexAppServerHandlers = {
           multiAgentVersion: null,
           additionalSpeedTiers: [], serviceTiers: [{ id: 'priority', name: 'Priority', description: 'Fast mode' }], defaultServiceTier: null, isDefault: true,
         },
-        { availableAccessPrograms: { cyber: [] },
+        { availableAccessPrograms: accessPrograms(),
           id: 'gpt-mini', model: 'gpt-mini-runtime', upgrade: null, upgradeInfo: null, availabilityNux: null,
           displayName: 'GPT Mini', description: 'Fast model', modelSpecialty: null, hidden: false,
           supportedReasoningEfforts: [
@@ -128,7 +133,7 @@ const defaultHandlers: MockCodexAppServerHandlers = {
   'configRequirements/read': () => ({ supportsIndependentSpeedModes: null, requirements: null }),
   'thread/list': () => ({ readStates: null, data: [thread('thread-existing', false)], nextCursor: null, backwardsCursor: null }),
   'thread/turns/list': (params) => ({
-        data: thread(params.threadId, true).turns,
+        data: thread(params.threadId, true).turns.map(listedTurn),
         nextCursor: null,
         backwardsCursor: null,
       }),
@@ -138,6 +143,7 @@ const defaultHandlers: MockCodexAppServerHandlers = {
 export function thread(id: string, includeHistory: boolean): v2.Thread {
   return {
     id,
+    ...threadDefaults,
     environments: null,
     extra: null,
     sessionId: `session-${id}`,
@@ -170,16 +176,21 @@ export function thread(id: string, includeHistory: boolean): v2.Thread {
     recencyAt: null,
     turns: includeHistory ? [turn('turn-history', 'completed', [
       { type: 'userMessage', id: 'user-history', clientId: null, content: [{ type: 'text', text: 'Hello', text_elements: [] }] },
-      { type: 'agentMessage', id: 'agent-history', text: 'Hi there', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-history', text: 'Hi there', phase: null, ...agentMessageDefaults },
     ])] : [],
   };
 }
 
-export function turn(id: string, status: v2.TurnStatus, items: v2.ThreadItem[]): v2.Turn {
-  return { rootTurnId: null,
+export function listedTurn(value: v2.Turn) {
+  return { ...value, metadata: null };
+}
+
+export function turn(id: string, status: v2.TurnStatus, items: v2.ThreadItem[]): v2.ThreadTurnsListResponse['data'][number] {
+  return listedTurn({
+    ...turnDefaults,
     id, status, items, itemsView: 'full',
     startedAt: 1_700_000_000, completedAt: null, durationMs: null, error: null,
-  };
+  });
 }
 
 export function resumeResponse(value: v2.Thread): v2.ThreadResumeResponse {
@@ -227,6 +238,7 @@ export function configRequirements(
   overrides: Partial<v2.ConfigRequirements> = {},
 ): v2.ConfigRequirements {
   return {
+    ...configDefaults,
     modelProvider: null,
     modelProviders: null,
     allowedLoginMethods: null,
@@ -266,7 +278,7 @@ export function configRequirements(
 }
 
 export function testModel(id: string, model: string, isDefault: boolean): v2.Model {
-  return { availableAccessPrograms: { cyber: [] },
+  return { availableAccessPrograms: accessPrograms(),
     id,
     model,
     upgrade: null,
@@ -339,6 +351,7 @@ export function pluginSummary(
 
 export function threadSettings(overrides: Partial<v2.ThreadSettings> = {}): v2.ThreadSettings {
   return {
+    ...settingsDefaults,
     disabledPluginIds: [],
     cwd: '/tmp/project',
     approvalPolicy: 'on-request',

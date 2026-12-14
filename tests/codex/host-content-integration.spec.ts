@@ -3,7 +3,8 @@ import type { CodexEvent } from '../../src/internal';
 import { createCodexConversationReplica } from '../../src/core/codex-engine';
 import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
-import { MockCodexAppServer, createHarness, deferred, lastRequest, resumeResponse, testGoal, thread, turn } from './helpers/host-fixture';
+import { MockCodexAppServer, createHarness, deferred, lastRequest, listedTurn, resumeResponse, testGoal, thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHost', () => {
   it('retains authored mentions and visible text when provider history replays an enriched prompt', async () => {
@@ -179,7 +180,7 @@ describe('CodexHost', () => {
     restored.status = { type: 'idle' };
     restored.turns = [turn('old-turn', 'inProgress', [{
       type: 'agentMessage', id: 'old-question', text: 'Pick one', phase: null,
-      memoryCitation: null, delivery: 'async', questions: [{ title: 'Pick one', options: null }],
+      ...agentMessageDefaults, delivery: 'async', questions: [{ title: 'Pick one', options: null }],
     }])];
     const transport = new MockCodexAppServer({
       'thread/resume': () => resumeResponse(restored),
@@ -227,7 +228,7 @@ describe('CodexHost', () => {
     transport.emitNotification('turn/started', { threadId: 'thread-existing', turn: turn('question-turn', 'inProgress', []) });
     const item = {
       type: 'agentMessage' as const, id: 'pending-question', text: 'Choose', phase: null,
-      memoryCitation: null, delivery: 'async' as const, questions: [{ title: 'Choose', options: ['One', 'Two'] }],
+      ...agentMessageDefaults, delivery: 'async' as const, questions: [{ title: 'Choose', options: ['One', 'Two'] }],
     };
     const question = { threadId: 'thread-existing', turnId: 'question-turn', completedAtMs: 1_700_000_002_000, item };
     transport.emitNotification('item/completed', question);
@@ -258,7 +259,7 @@ describe('CodexHost', () => {
     const question = {
       threadId: 'thread-existing', turnId: 'question-turn', completedAtMs: 1_700_000_002_000,
       item: { type: 'agentMessage' as const, id: 'skipped-question', text: 'Choose', phase: null,
-        memoryCitation: null, delivery: 'async' as const, questions: [{ title: 'Choose', options: null }] },
+        ...agentMessageDefaults, delivery: 'async' as const, questions: [{ title: 'Choose', options: null }] },
     };
     transport.emitNotification('item/completed', question);
     const handle = host.conversation('thread-existing');
@@ -295,8 +296,7 @@ describe('CodexHost', () => {
           id: 'agent-question',
           text: 'Which framework should I use?\n- Vue\n- React',
           phase: null,
-          memoryCitation: null,
-          delivery: 'async',
+          ...agentMessageDefaults, delivery: 'async',
           questions: [{ title: 'Which framework should I use?', options: ['Vue', 'React'] }],
         },
       });
@@ -730,7 +730,7 @@ describe('CodexHost', () => {
     runningThread.status = { type: 'active', activeFlags: [] };
     runningThread.turns = [turn('turn-running', 'inProgress', [
       { type: 'userMessage', id: 'user-running', clientId: null, content: [{ type: 'text', text: 'Continue', text_elements: [] }] },
-      { type: 'agentMessage', id: 'agent-running', text: 'Hello', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-running', text: 'Hello', phase: null, ...agentMessageDefaults },
     ])];
     const transport = new MockCodexAppServer({
       'thread/list': () => ({ readStates: null, backwardsCursor: null, data: [thread('thread-running', false)], nextCursor: null }),
@@ -859,7 +859,7 @@ describe('CodexHost', () => {
         return {
           data: threadId === 'thread-running-read'
             ? [turn('turn-running-read', 'inProgress', [])]
-            : thread(threadId, true).turns,
+            : thread(threadId, true).turns.map(listedTurn),
           nextCursor: null,
           backwardsCursor: null,
         };

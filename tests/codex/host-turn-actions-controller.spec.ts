@@ -6,6 +6,7 @@ import { initialAuthentication } from '../../src/providers/codex/host-authentica
 import { createThreadRuntime, initialHostSnapshot } from '../../src/providers/codex/host-runtime';
 import { CodexHostTurnActionsController } from '../../src/providers/codex/host-turn-actions-controller';
 import { thread, turn } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
 describe('CodexHostTurnActionsController', () => {
   it('requests compaction and leaves its lifecycle to provider notifications', async () => {
@@ -603,7 +604,7 @@ function assistantMessage(id: string, turnId: string, text: string): Conversatio
 }
 
 function agentItem(text: string): v2.ThreadItem {
-  return { type: 'agentMessage', id: 'agent', text, phase: null, memoryCitation: null, delivery: null, questions: null };
+  return { type: 'agentMessage', id: 'agent', text, phase: null, ...agentMessageDefaults };
 }
 
 function paramsFor(request: ReturnType<typeof vi.fn>, method: string): unknown {

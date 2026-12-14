@@ -11,8 +11,9 @@ import {
   thread,
   turn,
 } from './helpers/host-fixture';
+import { agentMessageDefaults } from './helpers/protocol-defaults';
 
-function historicalTurn(id: string, index: number, firstReply: string): v2.Turn {
+function historicalTurn(id: string, index: number, firstReply: string) {
   return turn(id, 'completed', [
     {
       type: 'userMessage',
@@ -20,21 +21,21 @@ function historicalTurn(id: string, index: number, firstReply: string): v2.Turn 
       clientId: null,
       content: [{ type: 'text', text: `Older ${index} request`, text_elements: [] }],
     },
-    { type: 'agentMessage', id: `${id}-agent-1`, text: firstReply, phase: null, memoryCitation: null, delivery: null, questions: null },
+    { type: 'agentMessage', id: `${id}-agent-1`, text: firstReply, phase: null, ...agentMessageDefaults },
     {
       type: 'userMessage',
       id: `${id}-user-2`,
       clientId: null,
       content: [{ type: 'text', text: `Older ${index} follow-up`, text_elements: [] }],
     },
-    { type: 'agentMessage', id: `${id}-agent-2`, text: `Older ${index} second reply`, phase: null, memoryCitation: null, delivery: null, questions: null },
+    { type: 'agentMessage', id: `${id}-agent-2`, text: `Older ${index} second reply`, phase: null, ...agentMessageDefaults },
     {
       type: 'userMessage',
       id: `${id}-user-3`,
       clientId: null,
       content: [{ type: 'text', text: `Older ${index} last request`, text_elements: [] }],
     },
-    { type: 'agentMessage', id: `${id}-agent-3`, text: `Older ${index} last reply`, phase: null, memoryCitation: null, delivery: null, questions: null },
+    { type: 'agentMessage', id: `${id}-agent-3`, text: `Older ${index} last reply`, phase: null, ...agentMessageDefaults },
   ]);
 }
 
@@ -56,7 +57,7 @@ describe('CodexHost local Markdown images', () => {
               clientId: null,
               content: [{ type: 'text', text: '![do not resolve](/tmp/user-image.png)', text_elements: [] }],
             },
-            { type: 'agentMessage', id: 'agent-image', text: markdown, phase: null, memoryCitation: null, delivery: null, questions: null },
+            { type: 'agentMessage', id: 'agent-image', text: markdown, phase: null, ...agentMessageDefaults },
           ])],
           nextCursor: null,
           backwardsCursor: null,
@@ -123,10 +124,10 @@ describe('CodexHost local Markdown images', () => {
         initialTurnsPage: {
           data: [
             turn('turn-image-a', 'completed', [
-              { type: 'agentMessage', id: 'agent-a', text: '![a](/tmp/a.png)', phase: null, memoryCitation: null, delivery: null, questions: null },
+              { type: 'agentMessage', id: 'agent-a', text: '![a](/tmp/a.png)', phase: null, ...agentMessageDefaults },
             ]),
             turn('turn-image-b', 'completed', [
-              { type: 'agentMessage', id: 'agent-b', text: '![b](/tmp/b.png)', phase: null, memoryCitation: null, delivery: null, questions: null },
+              { type: 'agentMessage', id: 'agent-b', text: '![b](/tmp/b.png)', phase: null, ...agentMessageDefaults },
             ]),
           ],
           nextCursor: null,
@@ -351,7 +352,7 @@ describe('CodexHost local Markdown images', () => {
         clientId: null,
         content: [{ type: 'text', text: 'Initial', text_elements: [] }],
       },
-      { type: 'agentMessage', id: 'agent-initial', text: 'Initial reply', phase: null, memoryCitation: null, delivery: null, questions: null },
+      { type: 'agentMessage', id: 'agent-initial', text: 'Initial reply', phase: null, ...agentMessageDefaults },
     ]);
     const olderTurns = Array.from({ length: 5 }, (_, index) => historicalTurn(
       `turn-older-${index}`,

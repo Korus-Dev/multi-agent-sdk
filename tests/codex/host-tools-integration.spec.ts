@@ -3,6 +3,7 @@ import { createCodexConversationReplica } from '../../src/core/codex-engine';
 import { CodexAppServerClient, type v2 } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../src/providers/codex';
 import { createHarness, lastResponse, turn, thread, resumeResponse, MockCodexAppServer } from './helpers/host-fixture';
+import { mcpEnvironment } from './helpers/protocol-defaults';
 
 describe('CodexHost', () => {
   it.each(['mcp', 'dynamic', 'mcp-envelope', 'mcp-nested', 'imageView'] as const)('keeps %s image results visible through streaming, duplicate completion and history reload', async kind => {
@@ -18,7 +19,7 @@ describe('CodexHost', () => {
     const wrapped = [{ type: 'text', text: JSON.stringify({ content: blocks }) }];
     const content = kind === 'mcp-nested' ? [{ type: 'text', text: JSON.stringify({ content: wrapped }) }] : kind === 'mcp-envelope' ? wrapped : blocks;
     const item: v2.ThreadItem = kind === 'imageView' ? { type: 'imageView', id: 'screenshots', path: '/tmp/viewed image.png' } : kind !== 'dynamic'
-      ? { mcpAppUi: null, type: 'mcpToolCall', id: 'screenshots', server: 'tools', tool: 'screenshot', status: 'completed', arguments: {}, appContext: null, pluginId: null, readOnlyHint: true,
+      ? { ...mcpEnvironment, mcpAppUi: null, type: 'mcpToolCall', id: 'screenshots', server: 'tools', tool: 'screenshot', status: 'completed', arguments: {}, appContext: null, pluginId: null, readOnlyHint: true,
           result: { content, structuredContent: null, _meta: null }, error: null, durationMs: 1 }
       : { type: 'dynamicToolCall', id: 'screenshots', namespace: 'functions', tool: 'exec', arguments: {}, status: 'completed', success: true, durationMs: 1,
           contentItems: [{ type: 'inputText', text: 'Captured' }, { type: 'inputImage', imageUrl: url }, { type: 'inputImage', imageUrl: `data:image/png;base64,${small}` }] };
@@ -148,14 +149,14 @@ describe('CodexHost', () => {
       const itemId = `mcp-${id}`;
       transport.emitNotification('item/started', {
           threadId: 'thread-existing', turnId: 'turn-stream', startedAtMs: 1,
-          item: { mcpAppUi: null, readOnlyHint: null,
+          item: { ...mcpEnvironment, mcpAppUi: null, readOnlyHint: null,
             type: 'mcpToolCall', id: itemId, server: 'tools', tool: 'Run', status: 'inProgress',
             arguments: { path: 'README.md' }, appContext: null, pluginId: null, result: null,
             error: null, durationMs: null,
           },
         });
       transport.emitServerRequest(id, 'mcpServer/elicitation/request', {
-          threadId: 'thread-existing', turnId: 'turn-stream', serverName: 'tools', mode: 'form',
+          ...mcpEnvironment, threadId: 'thread-existing', turnId: 'turn-stream', serverName: 'tools', mode: 'form',
           message: '', requestedSchema: { type: 'object', properties: {} },
           _meta: {
             codex_approval_kind: 'mcp_tool_call', tool_title: 'Run', persist,
@@ -172,7 +173,7 @@ describe('CodexHost', () => {
       await host.respondToClientRequest({ id, payload: { decision } });
       transport.emitNotification('item/completed', {
           threadId: 'thread-existing', turnId: 'turn-stream', completedAtMs: 2,
-          item: { mcpAppUi: null, readOnlyHint: null,
+          item: { ...mcpEnvironment, mcpAppUi: null, readOnlyHint: null,
             type: 'mcpToolCall', id: itemId, server: 'tools', tool: 'Run',
             status: decision === 'deny' ? 'failed' : 'completed', arguments: { path: 'README.md' },
             appContext: null, pluginId: null, result: null, error: null, durationMs: 1,

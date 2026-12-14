@@ -5,6 +5,7 @@ import path from 'node:path';
 import { CodexAppServerClient } from '@korus-dev/codex-sdk';
 import { CodexHost } from '../../../src/providers/codex';
 import { MockCodexAppServer, resumeResponse, thread, turn } from '../helpers/host-fixture';
+import { agentMessageDefaults } from '../helpers/protocol-defaults';
 
 const THREAD_COUNT = 5;
 const TURNS_PER_THREAD = 200;
@@ -93,9 +94,7 @@ function longThread(threadId: string) {
           id: `${threadId}-assistant-${index}`,
           text: `Answer ${index}`,
           phase: null,
-          memoryCitation: null,
-          delivery: null,
-          questions: null,
+          ...agentMessageDefaults,
         },
       ],
     )),
