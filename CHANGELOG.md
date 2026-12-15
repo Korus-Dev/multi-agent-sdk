@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.31.0 (2026-12-14)
 
-- Updates the Codex SDK dependency to `0.177.4`.
+- Uses `@korus-dev/codex-sdk` `0.177.4` and continues to answer clock requests from older Codex app servers.
 - `presentToolCall` receives the host agent ID and the call’s turn ID when known, so apps can reuse labels within a turn during live work and replay.
 
 ## 0.30.1 (2026-12-13)
