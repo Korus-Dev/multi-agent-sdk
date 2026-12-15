@@ -15,7 +15,7 @@ export type ClaudeToolFileActivity = {
   path: string;
 };
 
-export type ClaudeToolPartOptions = {
+export type ClaudeToolPartOptions = Pick<McpToolCall, 'agentId' | 'turnId'> & {
   cwd?: string;
   /** Skill folders searched in order; defaults to the project's and the user's Claude skills. */
   skillRoots?: string[];
@@ -345,7 +345,8 @@ function withPresentedTitle(part: ToolPart, input: unknown, result: unknown, opt
   const server = part.metadata?.server;
   const tool = part.metadata?.tool;
   if (part.kind !== 'mcp' || !options.presentToolCall || typeof server !== 'string' || typeof tool !== 'string') return part;
-  const title = options.presentToolCall({ server, tool, input, ...(result === undefined ? {} : { result }), state: part.status });
+  const title = options.presentToolCall({ agentId: options.agentId, turnId: options.turnId,
+    server, tool, input, ...(result === undefined ? {} : { result }), state: part.status });
   return typeof title === 'string' && title ? { ...part, metadata: { ...part.metadata, displayTitle: title } } : part;
 }
 

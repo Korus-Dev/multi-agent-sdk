@@ -310,11 +310,16 @@ describe('Cursor ACP host transport boundary', () => {
     const title = (state: CursorConversationSnapshot) => state.messages.flatMap(message=>message.parts).find(part=>part.type==='tool' && part.kind==='mcp');
     const titleOf = (state: CursorConversationSnapshot) => { const part = title(state); return part?.type==='tool' ? part.metadata?.displayTitle : undefined; };
     expect(titleOf(await snapshot())).toBe('Added ({"saved":true})');
-    expect(present).toHaveBeenCalledWith({server:'notes',tool:'add',input:{text:'Buy milk'},state:'running'});
-    expect(present).toHaveBeenCalledWith({server:'notes',tool:'add',input:{text:'Buy milk'},result:{saved:true},state:'completed'});
+    expect(present).toHaveBeenCalledWith({agentId:agent.id,turnId:first.turnId,server:'notes',tool:'add',input:{text:'Buy milk'},state:'running'});
+    expect(present).toHaveBeenCalledWith({agentId:agent.id,turnId:first.turnId,server:'notes',tool:'add',input:{text:'Buy milk'},result:{saved:true},state:'completed'});
     await host.close(); host = new CursorHost({ stateDirectory: () => root, sessionOptions: { client: { name: 'cpa-workbench', metadataDirectory: 'korus-sessions' }, presentToolCall: present } }); events = []; host.onEvent(event => events.push(event));
+    present.mockClear();
     await host.loadConversation!({...agent,providerSession:first.providerSession});
-    expect(titleOf(await snapshot())).toBe('Added ({"saved":true})');
+    const replay = await snapshot();
+    const tool = title(replay)!;
+    const owner = replay.messages.find(message => message.parts.includes(tool))!;
+    expect(present).toHaveBeenCalledWith(expect.objectContaining({ agentId: agent.id, turnId: owner.turnId }));
+    expect(titleOf(replay)).toBe('Added ({"saved":true})');
   });
   it.each([false,true])('observes a validated workspace image without claiming generated success (notification=%s)', async notification => {
     const image=path.join(root,'observed.png'); await writeFile(image,Buffer.from(observedPng,'base64'));

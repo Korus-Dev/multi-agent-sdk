@@ -22,6 +22,10 @@ export type HarnessConversationConfig = {
 
 /** An MCP tool call, as the app is asked to title it. */
 export type McpToolCall = {
+  /** Host agent ID of the owning session, when known. */
+  agentId?: string;
+  /** Turn owning the call, including when presenting an earlier message. */
+  turnId?: string;
   server: string;
   tool: string;
   input: unknown;

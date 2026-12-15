@@ -1289,6 +1289,10 @@ export class ClaudeHost<Context extends Agent = Agent> implements ProviderDriver
     });
   }
 
+  private turnToolOptions({ agentId, turnId, cwd }: ActiveClaudeTurn): ClaudeToolPartOptions {
+    return { ...this.driverOptions.toolOptions, agentId, turnId, cwd };
+  }
+
   private emitToolResults(activeTurn: ActiveClaudeTurn, message: ClaudeSdkMessage): void {
     for (const block of claudeMessageContentBlocks(message)) {
       if (!isClaudeToolResultBlock(block)) {
@@ -1300,7 +1304,7 @@ export class ClaudeHost<Context extends Agent = Agent> implements ProviderDriver
       const body = claudeToolResultText(block.content);
       const toolOutput = existingToolPart ? claudeToolOutput(existingToolPart, block.content, message.type === 'user' ? message.tool_use_result : undefined) : block.content;
       const completedToolPart = existingToolPart
-        ? completedClaudeToolPart(existingToolPart, status, toolOutput, body, this.driverOptions.toolOptions)
+        ? completedClaudeToolPart(existingToolPart, status, toolOutput, body, this.turnToolOptions(activeTurn))
         : null;
       if (completedToolPart) {
         activeTurn.toolPartsById.set(completedToolPart.id, completedToolPart);
@@ -1374,7 +1378,7 @@ export class ClaudeHost<Context extends Agent = Agent> implements ProviderDriver
     activeTurn: ActiveClaudeTurn,
     block: Extract<ClaudeSdkContentBlock, { type: 'tool_use' }>,
   ): void {
-    const toolPart = claudeToolPart(block, { ...this.driverOptions.toolOptions, cwd: activeTurn.cwd });
+    const toolPart = claudeToolPart(block, this.turnToolOptions(activeTurn));
     const existing = activeTurn.toolPartsById.get(toolPart.id);
     activeTurn.toolPartsById.set(toolPart.id, toolPart);
     if (existing) {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { conversationMessages } from '../../../src/providers/codex/host-adapter';
 import { harnessForHost } from '../../../src/internal';
 import type { McpToolCall } from '../../../src';
 import { codexSdkFixture, sdkAgent } from './sdk-host-fixture';
@@ -28,7 +29,20 @@ describe('Codex MCP tool calls titled by the app', () => {
     const present = vi.fn((call: McpToolCall) => `${call.server}:${call.tool}:${call.state}`);
     const tools = await open(present, [mcp('completed')]);
     expect(tools()[0]?.metadata?.displayTitle).toBe('notes:add:completed');
-    expect(present).toHaveBeenCalledWith({ server: 'notes', tool: 'add', input, result: output, state: 'completed' });
+    expect(present).toHaveBeenCalledWith({ agentId: 'agent-a', turnId: 't', server: 'notes', tool: 'add', input, result: output, state: 'completed' });
+  });
+
+  it('presents each replayed call with its own message identity, even when the turn is known only from metadata', () => {
+    const present = vi.fn((call: McpToolCall) => call.turnId);
+    const message = { role: 'assistant' as const, status: 'complete' as const, parts: [mcp('completed')] };
+    conversationMessages([
+      { ...message, id: 'first', metadata: { turnId: 'earlier' } },
+      { ...message, id: 'second', turnId: 'later' },
+      { ...message, id: 'unattributed' },
+    ], 'owner', false, false, present);
+    expect(present.mock.calls.map(([call]) => [call.agentId, call.turnId])).toEqual([
+      ['owner', 'earlier'], ['owner', 'later'], ['owner', undefined],
+    ]);
   });
 
   it('titles a running call without a result', async () => {

@@ -141,7 +141,8 @@ export class AcpTranscript {
         else if (input.ServerName === metadata.server && input.ToolName === metadata.tool && 'Arguments' in input) input = input.Arguments;
       }
       const result = part.output ?? part.body;
-      const title = this.presentToolCall?.({ server: metadata.server, tool: metadata.tool, input,
+      const title = this.presentToolCall?.({ agentId: this.agentId, turnId: this.turnId,
+        server: metadata.server, tool: metadata.tool, input,
         ...(result === undefined ? {} : { result }), state: part.status });
       if (title) metadata.displayTitle = title;
       return;

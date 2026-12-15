@@ -18,24 +18,25 @@ const live = async (presentToolCall: (call: McpToolCall) => string | undefined) 
   const { harnessForHost } = await import('../../../src/internal');
   const harness = harnessForHost('claude', host);
   const opened = harness.restoreSession({ id: 'agent', folder: '/synthetic' }, { provider: 'claude', data: session, role: 'main' });
-  await harness.sendPrompt(opened, 'Go');
+  const { turnId } = await harness.sendPrompt(opened, 'Go');
   const send = (message: object) => emit({ session_id: session.conversationId, ...message } as ClaudeSdkMessage);
   const tool = () => harness.readSession(opened).messages.flatMap(message => message.parts).find(part => part.type === 'tool');
-  return { send, tool, close: () => harness.close() };
+  return { send, tool, turnId, close: () => harness.close() };
 };
 
 describe('Claude MCP tool calls titled by the app', () => {
   it('titles a running call from the raw input, then again once the result is in', async () => {
     const presentToolCall = vi.fn((c: McpToolCall) => c.state === 'running' ? `Adding ${(c.input as { text: string }).text}` : `Added: ${JSON.stringify(c.result)}`);
-    const { send, tool, close } = await live(presentToolCall);
+    const { send, tool, turnId, close } = await live(presentToolCall);
     try {
       send({ type: 'system', subtype: 'init' });
       send({ type: 'assistant', message: { id: 'm-1', content: [call] } });
       expect(tool()?.metadata?.displayTitle).toBe('Adding Buy milk');
-      expect(presentToolCall).toHaveBeenLastCalledWith({ server: 'notes', tool: 'add', input: call.input, state: 'running' });
+      expect(turnId).toBeTruthy();
+      expect(presentToolCall).toHaveBeenLastCalledWith({ agentId: 'agent', turnId, server: 'notes', tool: 'add', input: call.input, state: 'running' });
       send({ type: 'user', message: { content: [result] } });
       expect(tool()?.metadata?.displayTitle).toMatch(/^Added: /);
-      expect(presentToolCall).toHaveBeenLastCalledWith(expect.objectContaining({ server: 'notes', tool: 'add', input: call.input, state: 'completed', result: expect.anything() }));
+      expect(presentToolCall).toHaveBeenLastCalledWith(expect.objectContaining({ agentId: 'agent', turnId, server: 'notes', tool: 'add', input: call.input, state: 'completed', result: expect.anything() }));
     } finally { await close(); }
   });
 
@@ -72,7 +73,7 @@ describe('Claude MCP tool calls titled by the app', () => {
   });
 
   it('titles calls read back from the transcript the same way', () => {
-    const presentToolCall = (c: McpToolCall) => `${c.server}.${c.tool} ${c.state}`;
+    const presentToolCall = vi.fn((c: McpToolCall) => `${c.server}.${c.tool} ${c.state}`);
     const rows = [
       { type: 'user', uuid: 'u-1', promptId: 'p-1', message: { content: 'Go' } },
       { type: 'assistant', uuid: 'a-1', message: { id: 'm-1', content: [call] } },
@@ -81,5 +82,7 @@ describe('Claude MCP tool calls titled by the app', () => {
     const messages = claudeTranscriptToMessages(rows, 'agent', session.conversationId, undefined, undefined, undefined, undefined, undefined, { presentToolCall });
     const tool = messages.flatMap(message => message.parts).find(part => part.type === 'tool');
     expect(tool?.metadata?.displayTitle).toBe('notes.add completed');
+    const turnId = messages.find(message => message.role === 'assistant')!.turnId;
+    expect(presentToolCall.mock.calls.map(([call]) => [call.agentId, call.turnId])).toEqual([['agent', turnId], ['agent', turnId]]);
   });
 });

@@ -189,7 +189,8 @@ export class CursorTranscript {
     part.metadata = { ...part.metadata, ...(this.cwd ? {cwd:this.cwd} : {}) };
     if (part.kind === 'fileChange' || part.kind === 'mcp') delete part.metadata.displayTitle; else part.metadata.displayTitle = part.title;
     if (part.kind === 'mcp' && this.presentToolCall && typeof part.metadata.server === 'string' && typeof part.metadata.tool === 'string') {
-      const title = this.presentToolCall({ server: part.metadata.server, tool: part.metadata.tool, input: part.input, ...(part.output === undefined ? {} : { result: part.output }), state: part.status });
+      const title = this.presentToolCall({ agentId: this.agentId, turnId: message.turnId,
+        server: part.metadata.server, tool: part.metadata.tool, input: part.input, ...(part.output === undefined ? {} : { result: part.output }), state: part.status });
       if (typeof title === 'string' && title) part.metadata.displayTitle = title;
     }
     if (part.kind === 'fileChange' && Array.isArray(part.metadata.changes)) {

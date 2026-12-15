@@ -108,7 +108,10 @@ it('projects native tool titles and presents identified MCP calls through the pu
       expect(liveParts.some(part => part.type === 'tool' && part.id === id && part.status === 'running'
         && part.statusText && JSON.parse(part.statusText).phase === 'running')).toBe(true);
     }
-    expect(calls).toEqual([
+    const turnId = activity.find(event => event.type === 'turn.started')?.turnId;
+    expect(turnId).toBeTruthy();
+    for (const call of calls) expect(call).toMatchObject({ agentId: 'tool-reporting', turnId });
+    expect(calls.map(({ agentId, turnId, ...call }) => call)).toEqual([
       { server: 'workspace', tool: 'inspect', input: { path: 'src/tool.ts' }, state: 'running' },
       { server: 'workspace', tool: 'inspect', input: { path: 'src/tool.ts' }, state: 'completed', result },
       { server: 'workspace', tool: 'set-status', input: { toolSummary: 'Set activity status' }, state: 'running' },

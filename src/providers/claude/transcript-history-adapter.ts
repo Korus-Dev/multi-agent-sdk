@@ -360,7 +360,8 @@ export function claudeTranscriptToMessages(content: string, agentId: string, ses
       if (toolResults.length > 0) {
         for (const toolResult of toolResults) {
           pendingTools.delete(toolResult.tool_use_id);
-          const completed = applyToolResult(assistantParts, toolResult, toolOptions, entry.toolUseResult ?? entry.tool_use_result);
+          const completed = applyToolResult(assistantParts, toolResult,
+            { ...toolOptions, agentId, turnId: currentTurnId ?? undefined }, entry.toolUseResult ?? entry.tool_use_result);
           if (completed && currentTurnId) taskPlan?.apply(completed,
             entry.toolUseResult ?? entry.tool_use_result ?? toolResult.content,
             sessionId, currentTurnId, timestampToIso(entry.timestamp));
@@ -408,13 +409,14 @@ export function claudeTranscriptToMessages(content: string, agentId: string, ses
     }
 
     if (entry.type === 'assistant') {
-      const parts = assistantMessageParts(entry, entry.cwd, toolOptions);
+      const turnId: string = currentTurnId ?? claudeTurnId(entry, sessionId, messages.length);
+      const parts = assistantMessageParts(entry, entry.cwd, { ...toolOptions, agentId, turnId });
       if (parts.length === 0) {
         continue;
       }
 
       if (!currentTurnId) {
-        currentTurnId = claudeTurnId(entry, sessionId, messages.length);
+        currentTurnId = turnId;
         currentTurnCreatedAt = timestampToIso(entry.timestamp);
       }
       assistantCreatedAt ??= timestampToIso(entry.timestamp);

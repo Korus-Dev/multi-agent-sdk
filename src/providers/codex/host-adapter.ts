@@ -1989,7 +1989,10 @@ export function conversationMessages(
       ...(message.metadata.promptContent === undefined ? {} : { promptContent: normalizePromptContent(message.metadata.promptContent as never) }),
       ...(message.metadata.asyncQuestionAnswers === undefined ? {} : { asyncQuestionAnswers: structuredClone(message.metadata.asyncQuestionAnswers as Record<string, { answers: string[] }>) }),
     } }),
-    parts: messageParts(message.parts, omitToolPayloads, presentToolCall),
+    parts: messageParts(message.parts, omitToolPayloads, presentToolCall && (call => {
+      const turnId = turnIdOf(message);
+      return presentToolCall({ ...call, agentId, ...(turnId ? { turnId } : {}) });
+    })),
     createdAt: message.createdAt ?? new Date(0).toISOString(),
   }));
 }
