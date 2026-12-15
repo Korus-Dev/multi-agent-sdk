@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Updates the Codex SDK dependency to `0.177.4`.
 - `presentToolCall` receives the host agent ID and the call’s turn ID when known, so apps can reuse labels within a turn during live work and replay.
 
 ## 0.30.1 (2026-12-13)

@@ -91,7 +91,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.322",
     "@anthropic-ai/sdk": "1.8.0",
-    "@korus-dev/codex-sdk": "0.167.1",
+    "@korus-dev/codex-sdk": "0.177.4",
     "@modelcontextprotocol/sdk": "1.32.2",
     "image-size": "2.0.4",
     "yauzl": "3.4.0",
