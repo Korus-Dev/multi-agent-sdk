@@ -133,6 +133,30 @@ export class AntigravityHost<Context extends ProviderContext = ProviderContext> 
     const submitted = await this.submitPrompt(agent, prompt, options);
     return { providerSession: submitted.providerSession, turnId: submitted.turnId };
   }
+
+  async steerPrompt(agent: Context, prompt: string, options?: SendPromptOptions) {
+    const session = this.sessions.get(agent.id);
+    const turnId = session?.snapshot.activeTurnId;
+    if (!session || !turnId) throw new Error('There is no active turn to steer.');
+    const content = options?.content === undefined ? undefined : normalizePromptContent(options.content);
+    if (!prompt.trim() && !content?.length && !options?.attachments?.length) throw new Error('Cannot steer with an empty message.');
+    const messageId = await session.steer(turnId, async () => {
+      const attachments = await acpAttachments(options?.attachments ?? []);
+      return this.promptInput(prompt, content, options?.attachments, attachments);
+    }, options?.recordUserMessage);
+    return { providerSession: this.reference(session), turnId, ...(messageId ? { messageId } : {}) };
+  }
+
+  private promptInput(prompt: string, content: readonly PromptPart[] | undefined, files: SendPromptOptions['attachments'],
+    attachments: unknown[], instructions = ''): Parameters<AcpSession['prompt']> {
+    const body = this.options.formatPrompt?.(prompt, content) ?? (content === undefined ? prompt : promptContentDispatchText(content, prompt));
+    const wireText = instructions ? `${body}\n\n<context id="${randomUUID()}">\n${instructions}\n</context>` : body;
+    return [content === undefined ? prompt : promptContentText(content), [{ type: 'text', text: wireText }, ...attachments],
+      (files ?? []).map(attachment => ({ type: 'attachment', attachment: {
+        kind: attachment.type, name: attachment.name ?? path.basename(attachment.path), path: attachment.path, mimeType: attachment.mimeType,
+      } })), content === undefined ? undefined : { promptContent: content }];
+  }
+
   private async submitPrompt(agent: Context, prompt: string, options?: SendPromptOptions, scope?: HarnessPromptScope, admissionGuard?: () => void) {
     if (options?.selection?.serviceTier != null) throw new Error('Antigravity does not support service tiers.');
     admissionGuard?.();
@@ -164,12 +188,7 @@ export class AntigravityHost<Context extends ProviderContext = ProviderContext> 
       ...(model ? { model } : {}), ...(effort ? { reasoningEffort: effort } : {}), ...(permission ? { permission } : {}) } } });
     admissionGuard?.();
     const instructions = scope?.developerInstructions ?? this.options.instructions?.(agent, { planMode: planning }) ?? '';
-    const body = this.options.formatPrompt?.(prompt, content) ?? (content === undefined ? prompt : promptContentDispatchText(content, prompt));
-    const wireText = instructions ? `${body}\n\n<context id="${randomUUID()}">\n${instructions}\n</context>` : body;
-    const { turnId, completion } = session.prompt(content === undefined ? prompt : promptContentText(content), [{ type: 'text', text: wireText }, ...attachments],
-      (options?.attachments ?? []).map(attachment => ({ type: 'attachment', attachment: {
-        kind: attachment.type, name: attachment.name ?? path.basename(attachment.path), path: attachment.path, mimeType: attachment.mimeType,
-      } })), content === undefined ? undefined : { promptContent: content });
+    const { turnId, completion } = session.prompt(...this.promptInput(prompt, content, options?.attachments, attachments, instructions));
     if (planning) void completion.then(async () => {
       if (this.sessions.get(agent.id) !== session || session.snapshot.turns.find(turn => turn.id === turnId)?.status !== 'completed') return;
       const markdown = await session.writtenPlan() ?? session.snapshot.messages.filter(message => message.turnId === turnId && message.role === 'assistant')

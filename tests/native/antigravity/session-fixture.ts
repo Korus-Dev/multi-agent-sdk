@@ -55,7 +55,7 @@ rl.on('line',line=>{
    for(const item of usageFixture()?.updates??[]) update(item);
    const saved=require('node:path').join(home,sessionId+'.jsonl');
    if(fs.existsSync(saved)) {
-     for(const line of fs.readFileSync(saved,'utf8').trim().split('\\n')) {const prompt=JSON.parse(line);update({...authorshipFixture.historyUpdate,content:{...authorshipFixture.historyUpdate.content,text:prompt.replace(/^\\/plan\\s*/,'')}});update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Recovered.'}});}
+     for(const line of fs.readFileSync(saved,'utf8').trim().split('\\n')) {const prompt=JSON.parse(line);update({...authorshipFixture.historyUpdate,content:{...authorshipFixture.historyUpdate.content,text:prompt.replace(/^\\/plan\\s*/,'')}});if(!prompt.startsWith('steer:')) update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Recovered.'}});}
      reply({...(usageFixture()?.configuration??{})});return;
    }
    update({sessionUpdate:'user_message_chunk',content:{type:'text',text:'Create a file'}});
@@ -64,8 +64,22 @@ rl.on('line',line=>{
    update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Denied.'}});
    reply({models:{currentModelId:'gemini-low',availableModels:[{modelId:'gemini-low',name:'Gemini Low'}]}});
  } else if(v.method==='session/prompt') {
-   promptId=v.id;
    const text=v.params.prompt[0].text;
+   if(text.startsWith('steer:')) {
+     if(!promptId || v.params.sessionId!==sessionId || text==='steer:reject') {
+       send({id:v.id,error:{code:-32602,message:'No steer accepted'}});return;
+     }
+     fs.appendFileSync(require('node:path').join(home,sessionId+'.jsonl'),JSON.stringify(text)+'\\n');
+     fs.writeFileSync(require('node:path').join(process.cwd(),'fixture-prompt.json'),JSON.stringify(v.params.prompt));
+     update({sessionUpdate:'user_message_chunk',content:{type:'text',text}});
+     reply({stopReason:'end_turn'});
+     if(text==='steer:finish') {
+       update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'After steering.'}});
+       send({id:promptId,result:{stopReason:'end_turn'}});promptId=undefined;
+     }
+     return;
+   }
+   promptId=v.id;
    fs.writeFileSync(require('node:path').join(process.cwd(),'fixture-prompt.json'),JSON.stringify(v.params.prompt));
    if(text.startsWith('usage-fixture:')) {
      const fixture=usageFixture();
@@ -91,6 +105,7 @@ rl.on('line',line=>{
    }
    if(mcpServers.some(server=>server.env.some(item=>item.name==='HARNESS_ACP_MCP_URL'&&item.value.includes('reviewContextId=')))) {void review(text,reply).catch(error=>{fs.writeFileSync(require('node:path').join(process.cwd(),'fixture-error.txt'),error.message);send({id:v.id,error:{code:-32603,message:error.message}});});return;}
    if(text==='crash') process.exit(1);
+   if(text==='hold-open') {update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Working.'}});return;}
    if(text==='wait'||text.endsWith('utility-wait')) return;
    if(text==='question'||text==='deny') {
      update({sessionUpdate:'tool_call',toolCallId:'live-id',title:'Create file',kind:'edit',status:'pending'});

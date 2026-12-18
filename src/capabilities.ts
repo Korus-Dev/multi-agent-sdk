@@ -102,7 +102,7 @@ export const antigravityHarnessCapabilities: ProviderCapabilities = {
   conversationArchive: false, conversationResume: true,
   remoteControl: false, attachments: true, models: true, skills: false,
   reasoningEffort: true, serviceTier: false, thinkingBudget: false,
-  planMode: 'native', goals: false, steerPrompt: false, interrupt: true, history: true,
+  planMode: 'native', goals: false, steerPrompt: true, interrupt: true, history: true,
   folderScopedConversations: true, subagentTranscripts: 'inline', conversationFork: false, deleteTurn: false, editTurn: false, retryTurn: false,
   approvals: true, approvalPresets: [],
   permissionModes: permissionModes(harnessPermissionIds.antigravity),

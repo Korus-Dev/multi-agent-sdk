@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Message, MessagePart } from '../../contracts/index';
 import { normalizePromptContent } from '../../core/prompt-content';
 
-type Entry = { wireText: string; text: string; parts: MessagePart[]; metadata?: Message['metadata'] };
+type Entry = { steer?: boolean; wireText: string; text: string; parts: MessagePart[]; metadata?: Message['metadata'] };
 
 /** Presentation metadata for our own admitted prompts; native ACP owns history. */
 export class AcpPromptJournal {
@@ -46,7 +46,7 @@ export class AcpPromptJournal {
     this.entries.push(structuredClone(entry));
   }
 
-  display(nativeText: string): { text: string; parts: MessagePart[]; metadata?: Message['metadata'] } {
+  display(nativeText: string): Omit<Entry, 'wireText'> {
     const index = this.entries.findIndex((candidate, index) => {
       if (index < this.replayIndex) return false;
       const text = candidate.wireText.replace(/^\/plan\s*/, '').trimStart();
@@ -54,7 +54,9 @@ export class AcpPromptJournal {
     });
     const entry = this.entries[index];
     if (entry) this.replayIndex = index + 1;
-    return entry ? structuredClone({ text: entry.text, parts: entry.parts, ...(entry.metadata ? { metadata: entry.metadata } : {}) }) : { text: nativeText, parts: [] };
+    if (!entry) return { text: nativeText, parts: [] };
+    return structuredClone({ text: entry.text, parts: entry.parts, steer: entry.steer === true,
+      ...(entry.metadata ? { metadata: entry.metadata } : {}) });
   }
 }
 

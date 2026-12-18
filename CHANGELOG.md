@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Apps can steer an active Antigravity turn with `steerPrompt` or `run.steer` and keep other messages queued for the next turn.
+- Stopping a turn while a steer is being acknowledged now settles the run when the steer belongs to that same turn.
+
 ## 0.31.0 (2026-12-14)
 
 - Uses `@korus-dev/codex-sdk` `0.177.4` and continues to answer clock requests from older Codex app servers.

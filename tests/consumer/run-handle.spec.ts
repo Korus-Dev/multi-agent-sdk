@@ -217,6 +217,22 @@ describe('run', () => {
     const underway = () => new Promise<void>(resolve => setTimeout(resolve, 0));
     const settled = (run: Run) => { let done = false; void run.result.then(() => { done = true; }, () => { done = true; }); return () => done; };
 
+    it('settles when a steer names the same turn that just stopped', async () => {
+      const { harness, session, started, completed, replace } = steering();
+      const run = harness.run(session, 'Review this');
+      await run.admission;
+      started('turn-1');
+      const steered = run.steer('Focus on the tests.');
+      await underway();
+      completed('turn-1', 'interrupted');
+      replace('turn-1');
+      await steered;
+      const ended = settled(run);
+      await underway();
+      expect(ended()).toBe(true);
+      expect(await run.result).toMatchObject({ turnId: 'turn-1', status: 'interrupted' });
+    });
+
     it('ends with the replacement turn, not the interrupted one', async () => {
       const { harness, session, started, said, completed, replace } = steering();
       const run = harness.run(session, 'Review this');

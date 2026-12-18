@@ -36,7 +36,7 @@ type SessionOptions = {
 };
 type PendingPermission = ReturnType<typeof permissionRequest> & { resolve(value: unknown): void };
 
-/** One agent owns one runtime/session. Concurrent prompts are rejected before ACP admission. */
+/** One active turn owns completion and usage. Only an explicit steer may overlap its prompt. */
 export class AcpSession {
   private runtime!: AcpRuntime;
   private transcript!: AcpTranscript;
@@ -46,6 +46,8 @@ export class AcpSession {
   private interrupted = false;
   private promptSent = false;
   private active?: Promise<void>;
+  // Serialize follow-ups behind the initial write, never behind the original prompt's completion.
+  private steerTail: Promise<void> = Promise.resolve();
   private readonly pending = new Map<string, PendingPermission>();
   private config: Record<string, unknown> = {};
   private journal!: AcpPromptJournal;
@@ -159,12 +161,13 @@ export class AcpSession {
         /* Numeric observation must not change ACP execution. */
       }
     };
-    const completion = this.journal.append({ wireText, text, parts, ...(metadata ? { metadata } : {}) }).then(() => {
+    this.steerTail = this.journal.append({ wireText, text, parts, ...(metadata ? { metadata } : {}) });
+    const completion = this.steerTail.then(() => {
       if (this.interrupted) return { stopReason: 'cancelled' };
       this.promptSent = true;
       startedAt = Date.now();
       observe('started');
-      return this.runtime.connection.request('session/prompt', { sessionId: this.sessionId, prompt: content }, this.options.promptTimeoutMs === undefined ? 30 * 60_000 : this.options.promptTimeoutMs);
+      return this.send(content);
     })
       .then(result => {
         if (!record(result) || typeof result.stopReason !== 'string') throw new Error('Invalid Antigravity turn completion.');
@@ -183,6 +186,38 @@ export class AcpSession {
       });
     this.active = completion;
     return { turnId, completion };
+  }
+
+  private send(prompt: unknown[]) {
+    return this.runtime.connection.request('session/prompt', { sessionId: this.sessionId, prompt },
+      this.options.promptTimeoutMs === undefined ? 30 * 60_000 : this.options.promptTimeoutMs);
+  }
+
+  /** ACP steers via a second prompt on the same session. Its reply only acknowledges the steer. */
+  steer(turnId: string, prepare: () => Promise<Parameters<AcpSession['prompt']>>, visible = true) {
+    const admission = this.steerTail.then(async () => {
+      const [text, content = [{ type: 'text', text }], parts = [], metadata] = await prepare();
+      if (this.disposed || this.interrupted || !this.promptSent || this.snapshot.activeTurnId !== turnId) {
+        throw new Error('Antigravity turn changed before steering.');
+      }
+      const response = this.send(content);
+      const message = visible ? this.transcript.steer(text, parts, metadata) : undefined;
+      try {
+        const result = await response;
+        if (!record(result) || result.stopReason !== 'end_turn') throw new Error('Antigravity did not accept the steer.');
+      } catch (error) {
+        if (message && this.snapshot.activeTurnId === turnId) {
+          this.transcript.event({ type: 'message.upsert', payload: { message: { ...message, status: 'error' } } });
+        }
+        throw error;
+      }
+      const wireText = record(content[0]) && typeof content[0].text === 'string' ? content[0].text : text;
+      // The provider already accepted the prompt. A presentation write failure must not invite a duplicate send.
+      await this.journal.append({ wireText, text, parts, metadata, steer: true }).catch(() => {});
+      return message?.id;
+    });
+    this.steerTail = admission.then(() => {}, () => {});
+    return admission;
   }
 
   async interrupt(expectedTurnId?: string): Promise<void> {

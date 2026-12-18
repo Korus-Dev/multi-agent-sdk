@@ -69,11 +69,12 @@ export function startRun(source: RunSource, onEnd: () => void): { run: Run; aban
   // The turn was interrupted to send a steer as a new one: the run goes on with that turn, as a prompt just sent, and
   // ends with the steer's error when it is refused.
   const follow = (next: Promise<Admission>, finish: () => void) => {
+    const interruptedTurn = turnId;
     admitted = false; turnId = undefined;
     next.then(value => {
       if (ended) return;
-      // A replacement the provider does not name cannot be followed: the run ends with the turn it was following.
-      if (!value.turnId) return finish();
+      // A same-turn steer can be acknowledged after Stop. Only a new turn has another completion.
+      if (!value.turnId || value.turnId === interruptedTurn) return finish();
       admitted = true; turnId = value.turnId; source.claim(turnId, true);
       for (const event of held.splice(0)) if (!ended) accept(event);
     }, (error: unknown) => end({ error: asError(error) }));

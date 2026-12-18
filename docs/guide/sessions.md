@@ -2,6 +2,24 @@
 
 `Session` and `ConversationRef` are opaque handles owned by one harness. Do not construct them, inspect their fields, or pass them to another harness. `open` copies your context; IDs must be unique within the harness.
 
+## Follow up during a turn
+
+Let the sender choose for each message. To steer, check `harness.getCapabilities(session).steerPrompt` and call `run.steer(text)` while the run is active. For a queued message, keep it in the app until the run finishes and then start a new turn. A normal send during an active Antigravity turn is rejected.
+
+```ts
+const run = harness.run(session, 'Review the recent changes.')
+await run.admission
+if (harness.getCapabilities(session).steerPrompt) {
+  await run.steer('Focus on compatibility with older clients.')
+}
+const result = await run.result
+if (result.status === 'completed') {
+  await harness.run(session, 'Summarize the review.').result
+}
+```
+
+If a steer fails because the turn already ended, keep the message available for the sender to retry.
+
 ## Restore a conversation
 
 After the conversation has started or loaded, capture detached restoration data:

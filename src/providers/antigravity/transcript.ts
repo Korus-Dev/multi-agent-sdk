@@ -19,7 +19,7 @@ export class AcpTranscript {
   private replayMessage = 0;
 
   constructor(readonly agentId: string, readonly sessionId: string, private readonly changed: (event: AntigravityConversationEvent) => void,
-    private readonly displayUser: (text: string) => { text: string; parts: MessagePart[]; metadata?: Message['metadata'] } = text => ({ text, parts: [] }),
+    private readonly displayUser: (text: string) => { steer?: boolean; text: string; parts: MessagePart[]; metadata?: Message['metadata'] } = text => ({ text, parts: [] }),
     private readonly presentToolCall?: HarnessOptions['presentToolCall'],
     private readonly registeredServers: readonly string[] = []) {
     this.replica = createAntigravityConversationReplica(emptyAntigravitySnapshot(agentId, sessionId));
@@ -42,6 +42,16 @@ export class AcpTranscript {
     return this.turnId;
   }
 
+  steer(text: string, parts: MessagePart[], metadata?: Message['metadata']): Message {
+    this.message = undefined;
+    const message = this.current('user');
+    message.kind = 'steer';
+    message.parts = [{ type: 'text', text }, ...parts];
+    if (metadata) message.metadata = metadata;
+    this.event({ type: 'message.upsert', payload: { message } });
+    return message;
+  }
+
   finish(status: 'completed' | 'interrupted' | 'failed', error?: string): void {
     if (!this.replica.getSnapshot().busy) return;
     this.event({ type: 'turn.completed', payload: { turn: { id: this.turnId, status }, ...(error ? { error } : {}) } });
@@ -54,9 +64,14 @@ export class AcpTranscript {
     switch (update.sessionUpdate) {
       case 'user_message_chunk':
         if (!replay) return; // The admitted prompt is already visible locally.
-        if (this.message?.role !== 'user') { this.finish('completed'); this.start(); }
         if (record(update.content) && update.content.type === 'text' && typeof update.content.text === 'string') {
           const display = this.displayUser(update.content.text);
+          if (display.steer && this.replica.getSnapshot().busy) {
+            this.steer(display.text, display.parts, display.metadata);
+            return;
+          }
+          // An authored prompt starts a new turn even when no assistant text separates it from a steer.
+          if (display.steer === false || this.message?.role !== 'user') { this.finish('completed'); this.start(); }
           this.text('user', display.text); this.attach(display.parts, display.metadata);
         }
         return;
