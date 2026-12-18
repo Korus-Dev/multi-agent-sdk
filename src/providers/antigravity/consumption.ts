@@ -8,7 +8,7 @@ const count = (value: unknown): value is number => typeof value === 'number' && 
  * Output already includes thoughts. Both were verified against native generation counters.
  * Nonzero cache writes have no supported mapping.
  */
-export function acpConsumption(usage: unknown): Consumption | null {
+export function acpConsumption(usage: unknown) {
   if (!record(usage)) return null;
   const { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens, totalTokens } = usage;
   if (!count(inputTokens) || !count(outputTokens)) return null;
@@ -17,7 +17,7 @@ export function acpConsumption(usage: unknown): Consumption | null {
   const input = inputTokens + cached;
   const total = input + outputTokens;
   if (totalTokens != null && totalTokens !== total) return null;
-  return { input, output: outputTokens, total, cacheRead: cached, cacheWrite: 0, reasoning: thoughts };
+  return { input, output: outputTokens, total, cacheRead: cached, cacheWrite: 0, reasoning: thoughts } satisfies Consumption;
 }
 
 /** The model the session currently has selected; the ACP never reports the model that served a turn. */

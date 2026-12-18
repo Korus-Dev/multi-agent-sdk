@@ -46,6 +46,7 @@ export class AcpSession {
   private interrupted = false;
   private promptSent = false;
   private active?: Promise<void>;
+  private pendingSteer?: { response: Promise<unknown>; accept(): void; reject(error: unknown): void };
   // Serialize follow-ups behind the initial write, never behind the original prompt's completion.
   private steerTail: Promise<void> = Promise.resolve();
   private readonly pending = new Map<string, PendingPermission>();
@@ -162,21 +163,42 @@ export class AcpSession {
       }
     };
     this.steerTail = this.journal.append({ wireText, text, parts, ...(metadata ? { metadata } : {}) });
-    const completion = this.steerTail.then(() => {
+    const completion = this.steerTail.then(async () => {
       if (this.interrupted) return { stopReason: 'cancelled' };
       this.promptSent = true;
       startedAt = Date.now();
       observe('started');
-      return this.send(content);
+      let response = this.send(content);
+      for (;;) {
+        const result = await response;
+        if (!record(result) || typeof result.stopReason !== 'string') throw new Error('Invalid Antigravity turn completion.');
+        const usage = acpConsumption(result.usage);
+        if (usage) {
+          if (!tokens) tokens = usage;
+          else {
+            for (const key of ['input', 'output', 'total', 'cacheRead', 'cacheWrite', 'reasoning'] as const) tokens[key] += usage[key];
+          }
+        }
+        const steer = this.pendingSteer;
+        if (!steer) {
+          this.promptSent = false;
+          return result;
+        }
+        // Antigravity can return the older request when a steer lands. The newer
+        // request then owns the stream, including any subsequent permission calls.
+        this.pendingSteer = undefined;
+        response = steer.response;
+        steer.accept();
+      }
     })
       .then(result => {
-        if (!record(result) || typeof result.stopReason !== 'string') throw new Error('Invalid Antigravity turn completion.');
-        tokens = acpConsumption(result.usage);
         const status = this.interrupted || result.stopReason === 'cancelled' ? 'interrupted'
           : result.stopReason === 'end_turn' ? 'completed' : 'failed';
         outcome = status;
         this.transcript.finish(status, status === 'failed' ? `Antigravity stopped: ${result.stopReason}.` : undefined);
       }).catch(error => {
+        this.pendingSteer?.reject(error);
+        this.pendingSteer = undefined;
         outcome = this.interrupted ? 'interrupted' : 'failed';
         this.transcript.finish(this.interrupted ? 'interrupted' : 'failed', this.interrupted ? undefined : safeError(error));
       }).finally(() => {
@@ -193,18 +215,36 @@ export class AcpSession {
       this.options.promptTimeoutMs === undefined ? 30 * 60_000 : this.options.promptTimeoutMs);
   }
 
-  /** ACP steers via a second prompt on the same session. Its reply only acknowledges the steer. */
+  // Steers are serialized. If the newer request returns first, it acknowledges
+  // just the steer and the original prompt continues to own completion.
+  private sendSteer(content: unknown[]) {
+    const response = this.send(content);
+    return new Promise<void>((accept, reject) => {
+      const steer = { response, accept, reject };
+      this.pendingSteer = steer;
+      response.then(result => {
+        if (this.pendingSteer !== steer) return;
+        this.pendingSteer = undefined;
+        if (record(result) && result.stopReason === 'end_turn') accept();
+        else reject(new Error('Antigravity did not accept the steer.'));
+      }, error => {
+        if (this.pendingSteer !== steer) return;
+        this.pendingSteer = undefined;
+        reject(error);
+      });
+    });
+  }
+
   steer(turnId: string, prepare: () => Promise<Parameters<AcpSession['prompt']>>, visible = true) {
     const admission = this.steerTail.then(async () => {
       const [text, content = [{ type: 'text', text }], parts = [], metadata] = await prepare();
       if (this.disposed || this.interrupted || !this.promptSent || this.snapshot.activeTurnId !== turnId) {
         throw new Error('Antigravity turn changed before steering.');
       }
-      const response = this.send(content);
+      const response = this.sendSteer(content);
       const message = visible ? this.transcript.steer(text, parts, metadata) : undefined;
       try {
-        const result = await response;
-        if (!record(result) || result.stopReason !== 'end_turn') throw new Error('Antigravity did not accept the steer.');
+        await response;
       } catch (error) {
         if (message && this.snapshot.activeTurnId === turnId) {
           this.transcript.event({ type: 'message.upsert', payload: { message: { ...message, status: 'error' } } });

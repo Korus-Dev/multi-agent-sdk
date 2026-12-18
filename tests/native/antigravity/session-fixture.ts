@@ -72,6 +72,18 @@ rl.on('line',line=>{
      fs.appendFileSync(require('node:path').join(home,sessionId+'.jsonl'),JSON.stringify(text)+'\\n');
      fs.writeFileSync(require('node:path').join(process.cwd(),'fixture-prompt.json'),JSON.stringify(v.params.prompt));
      update({sessionUpdate:'user_message_chunk',content:{type:'text',text}});
+     if(['steer:handoff','steer:hold','steer:failure'].includes(text)) {
+       // The older prompt returns first. Output and client requests continue on the newer prompt.
+       send({id:promptId,result:{stopReason:'end_turn',usage:{inputTokens:10,outputTokens:2}}});
+       promptId=v.id;
+       if(text==='steer:hold') return;
+       setTimeout(()=>{
+         if(text==='steer:failure') {send({id:v.id,error:{code:-32603,message:'Execution failed'}});return;}
+         update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Still streaming.'}});
+         send({id:902,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId:'review',title:'Review translation'},options:[{optionId:'approve',name:'Allow',kind:'allow_once'}]}});
+       },20);
+       return;
+     }
      reply({stopReason:'end_turn'});
      if(text==='steer:finish') {
        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'After steering.'}});
@@ -116,6 +128,12 @@ rl.on('line',line=>{
    else send({id:promptId,result:{stopReason:'cancelled'}});
  }
  else if(!v.method) {
+   if(v.id===902) {
+     const accepted=v.result?.outcome?.optionId==='approve';
+     if(accepted) update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'En français.'}});
+     send({id:promptId,result:{stopReason:accepted?'end_turn':'cancelled',usage:{inputTokens:30,outputTokens:5}}});
+     return;
+   }
    if(permissionFixture) {
      fs.writeFileSync(require('node:path').join(process.cwd(),'permission-response.json'),JSON.stringify(v));
      const selected=permissionFixture.options.find(option=>option.optionId===v.result?.outcome?.optionId);

@@ -80,7 +80,7 @@ Every session operation takes a handle owned by that harness. Every optional ope
 
 ## Capabilities
 
-Antigravity supports native steering through ACP. `steerPrompt` and `run.steer` target the active turn, retain its settings, and return its turn ID. A visible steer has its own message ID and `kind: 'steer'`. The original prompt owns turn completion and usage. An idle session rejects steering.
+Antigravity supports native steering through ACP. `steerPrompt` and `run.steer` target the active turn, retain its settings, and return its turn ID. A visible steer has its own message ID and `kind: 'steer'`. The turn stays active across overlapping prompts and reports usage once when the last prompt settles. An idle session rejects steering.
 
 Cursor offers steering when `cursor.steeringFallback` returns `true`. It interrupts the running turn and sends the instruction as a new turn. With the fallback disabled, `getCapabilities(session).steerPrompt` is false and `steerPrompt` rejects with `HarnessUnsupportedError` before loading a stored conversation.
 
