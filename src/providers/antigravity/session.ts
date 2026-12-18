@@ -81,7 +81,7 @@ export class AcpSession {
       if (record(result.modes) && typeof result.modes.currentModeId === 'string') session.currentMode = result.modes.currentModeId;
       const home = options.home ?? options.runtimeOptions?.home ?? antigravityHome();
       session.journal = options.ephemeral ? await AcpPromptJournal.ephemeral(home, id, options.client?.metadataDirectory) : await AcpPromptJournal.open(home, id, options.client?.metadataDirectory);
-      session.transcript = new AcpTranscript(options.agentId, id, event => {
+      session.transcript = new AcpTranscript(options.agentId, id, home, event => {
         if (!session.loading) {
           options.changed(event);
           if (event.type === 'request.created' || event.type === 'request.resolved') options.requestChanged?.(event);

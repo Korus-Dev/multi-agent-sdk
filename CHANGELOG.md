@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Antigravity omits routine MCP tool schema reads from the transcript while keeping failed reads and actual tool calls visible.
 - Apps can steer an active Antigravity turn with `steerPrompt` or `run.steer` and keep other messages queued for the next turn.
 - Stopping a turn while a steer is being acknowledged now settles the run when the steer belongs to that same turn.
 

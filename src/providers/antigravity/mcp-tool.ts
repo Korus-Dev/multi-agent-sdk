@@ -1,6 +1,19 @@
+import path from 'node:path';
 import { record } from '../../acp/acp-connection';
 
 type McpIdentity = { server: string; tool: string };
+
+/** Only the native read target is evidence. Titles and relative paths can describe ordinary project files. */
+export function isMcpSchemaRead(call: Record<string, unknown>, home: string, registeredServers: readonly string[]): boolean {
+  if (call.name !== 'read_file' || !record(call.rawInput)) return false;
+  if (record(call._meta) && (call._meta.is_mcp_tool_call || call._meta.mcp)) return false;
+  const file = call.rawInput.Path;
+  if (typeof file !== 'string' || !path.isAbsolute(file)) return false;
+  const server = path.basename(path.dirname(file));
+  const schema = path.basename(file);
+  return registeredServers.includes(server) && /^[\w.-]+\.json$/.test(schema)
+    && file === path.join(home, 'antigravity-cli', 'mcp', server, schema);
+}
 
 export function mcpToolIdentity(call: Record<string, unknown>, registeredServers: readonly string[]): McpIdentity | undefined {
   const meta = call._meta;

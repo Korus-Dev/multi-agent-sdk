@@ -23,6 +23,8 @@ Keep `text` parts with `phase: 'partial_answer'` visible in conversation order a
 
 Render tool calls from the message parts in session state. A tool part can supply a display title in `metadata.displayTitle` or a structured status in `statusText`. Preserve the punctuation in those labels and their command targets. Antigravity reports semantic statuses for recognized native operations. Direct MCP calls with an unresolved server still report their execution state, and a server identity is supplied when it can be resolved.
 
+Antigravity filters routine schema reads for registered MCP servers before publishing tool activity. Render the remaining reads as reported, including failed reads and project files that share a schema filename.
+
 When titling MCP calls with `presentToolCall`, use `call.agentId` and `call.turnId` together to identify the owning turn. A snapshot can include earlier turns. If either ID is missing, use only the current call. Cursor and Antigravity can reconstruct turn IDs during replay, so treat them as local to the loaded conversation.
 
 Antigravity reports parent-side delegation as a tool part with `kind: 'subagent'`. Use `subagent.operationChanged` for the invocation status and `subagent.activityChanged`, `subagent.identityChanged`, and `subagent.statusChanged` to populate the child list from provider records. Those records are also discovered when the parent is reopened. An idle checkpoint can occur while a child is working. The SDK uses the child's persisted final response, error, or interruption to report terminal status.

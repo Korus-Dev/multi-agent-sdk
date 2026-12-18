@@ -54,6 +54,8 @@ The optional `agentId` identifies the host session’s agent and `turnId` identi
 
 Antigravity uses `presentToolCall` when its updates identify the MCP server and tool. The hook receives the reported tool arguments when available.
 
+Antigravity omits native `read_file` calls whose initial absolute `Path` matches `<home>/antigravity-cli/mcp/<registered-server>/<tool>.json` from transcript parts and tool activity. This includes explicit reads of those same schema files. Failed reads remain visible. Replays use the servers registered for that load, so history opened without registrations retains the reads.
+
 Each provider runs the CLI installed on the machine. To use another executable, name it in that provider's options: `cursor.command`, `antigravity.command`, or `claude.launch`.
 
 Use `createHarness('cursor', options)` for both Grok Build and legacy Cursor. `cursor.command` can select an explicit installation. The runtime helper `cursorVersion` returns a sortable numeric key for supported version formats and `null` for unknown formats. Unified 2.x builds sort after date-based Cursor builds.

@@ -4,7 +4,7 @@ import type { AntigravityConversationEvent } from '../../contracts/antigravity-c
 import { createAntigravityConversationReplica, emptyAntigravitySnapshot } from '../../conversations/antigravity-conversation-replica';
 import { record } from '../../acp/acp-connection';
 import type { HarnessOptions } from '../../options';
-import { directMcpToolName, mcpToolIdentity } from './mcp-tool';
+import { directMcpToolName, isMcpSchemaRead, mcpToolIdentity } from './mcp-tool';
 import { projectNativeToolStatus } from './tool-status';
 
 type Change = AntigravityConversationEvent extends infer Event ? Event extends AntigravityConversationEvent ? Omit<Event, 'agentId' | 'sessionId' | 'turnId' | 'occurredAt'> : never : never;
@@ -17,8 +17,9 @@ export class AcpTranscript {
   private replaying = false;
   private replayTurn = 0;
   private replayMessage = 0;
+  private readonly schemaReads = new Map<string, Record<string, unknown>>();
 
-  constructor(readonly agentId: string, readonly sessionId: string, private readonly changed: (event: AntigravityConversationEvent) => void,
+  constructor(readonly agentId: string, readonly sessionId: string, private readonly home: string, private readonly changed: (event: AntigravityConversationEvent) => void,
     private readonly displayUser: (text: string) => { steer?: boolean; text: string; parts: MessagePart[]; metadata?: Message['metadata'] } = text => ({ text, parts: [] }),
     private readonly presentToolCall?: HarnessOptions['presentToolCall'],
     private readonly registeredServers: readonly string[] = []) {
@@ -32,6 +33,7 @@ export class AcpTranscript {
   }
 
   start(text?: string, parts: MessagePart[] = [], metadata?: Message['metadata']): string {
+    this.schemaReads.clear();
     if (text !== undefined) this.replaying = false;
     // ACP history has no turn IDs. Scope local display IDs to the same replay prefix across reads.
     this.turnId = this.replaying ? `${this.sessionId}:replay:${++this.replayTurn}` : randomUUID();
@@ -109,14 +111,23 @@ export class AcpTranscript {
   }
 
   private tool(update: Record<string, unknown>): SubagentOperation | undefined {
-    if (typeof update.toolCallId !== 'string') throw new Error('Invalid Antigravity tool identity.');
-    const existingMessage = this.replica.getSnapshot().messages.find(message => message.parts.some(part => part.type === 'tool' && part.id === update.toolCallId));
+    const id = update.toolCallId;
+    if (typeof id !== 'string') throw new Error('Invalid Antigravity tool identity.');
+    const existingMessage = this.replica.getSnapshot().messages.find(message => message.parts.some(part => part.type === 'tool' && part.id === id));
+    // ACP often sends only an ID and status after discovery. Restore the original target on failure.
+    const read = update.sessionUpdate === 'tool_call_update' && this.schemaReads.get(id);
+    if (read) update = { ...read, ...update, rawInput: update.rawInput ?? read.rawInput };
+    if (!existingMessage && update.status !== 'failed' && isMcpSchemaRead(update, this.home, this.registeredServers)) {
+      this.schemaReads.set(id, { name: update.name, kind: update.kind, title: update.title, rawInput: update.rawInput });
+      return;
+    }
+    this.schemaReads.delete(id);
     const message = existingMessage ? structuredClone(existingMessage) : this.current('assistant');
-    const previous = message.parts.find((part): part is ToolPart => part.type === 'tool' && part.id === update.toolCallId);
+    const previous = message.parts.find((part): part is ToolPart => part.type === 'tool' && part.id === id);
     const wasDelegation = previous?.kind === 'subagent';
     const previousStatus = previous?.status;
     const delegation = update.name === 'invoke_subagent' || (update.name == null && wasDelegation);
-    const part: ToolPart = previous ?? { type: 'tool', id: update.toolCallId, kind: 'tool', title: 'Antigravity tool', status: 'running' };
+    const part: ToolPart = previous ?? { type: 'tool', id, kind: 'tool', title: 'Antigravity tool', status: 'running' };
     if (typeof update.title === 'string') part.title = update.title;
     if (typeof update.kind === 'string') part.kind = update.kind === 'execute' ? 'command' : update.kind;
     if (!delegation && wasDelegation && part.kind === 'subagent') part.kind = 'tool';

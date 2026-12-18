@@ -123,6 +123,57 @@ it('projects native tool titles and presents identified MCP calls through the pu
   } finally { await harness?.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+it('omits registered MCP schema reads from live activity and restored history while preserving other file operations', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'antigravity-schemas-'));
+  const home = path.join(root, 'custom-home');
+  const mcp = path.join(home, 'antigravity-cli', 'mcp');
+  const schema = path.join(mcp, 'workspace', 'set-status.json');
+  const read = (toolCallId: string, Path: string) => ({
+    sessionUpdate: 'tool_call', toolCallId, name: 'read_file', kind: 'other', title: `File ${Path}`, rawInput: { Path }, status: 'completed',
+  });
+  const updates = [
+    { ...read('discovery', schema), status: 'in_progress' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'discovery', status: 'completed' },
+    read('second', path.join(mcp, 'workspace', 'finish_turn.json')),
+    read('project', path.join(root, 'antigravity-cli', 'mcp', 'workspace', 'set-status.json')),
+    read('unknown', path.join(mcp, 'other', 'set-status.json')),
+    read('nested', path.join(mcp, 'workspace', 'docs', 'set-status.json')),
+    read('relative', 'set-status.json'),
+    { ...read('title-only', schema), rawInput: undefined, status: 'in_progress' },
+    { ...read('title-only', schema), sessionUpdate: 'tool_call_update' },
+    { ...read('write', schema), name: 'edit_file', kind: 'edit' },
+    { ...read('failed', schema), status: 'in_progress' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'failed', status: 'failed', rawOutput: 'Access denied' },
+    { sessionUpdate: 'tool_call', toolCallId: 'actual-call', kind: 'other', name: 'mcp_workspace_set-status', title: 'Run mcp_workspace_set-status', status: 'completed' },
+  ];
+  let harness: Harness | undefined;
+  try {
+    await writeAntigravityRuntimeFixture(root);
+    await writeFile(path.join(root, 'usage-fixture.json'), JSON.stringify({
+      configuration: {}, updates, completion: { stopReason: 'end_turn' }, lateUpdate: { sessionUpdate: 'usage_update', used: 1, size: 2 },
+    }));
+    harness = createHarness('antigravity', { client: { name: 'schema-test' }, home,
+      mcpServers: () => [{ name: 'workspace', url: 'http://127.0.0.1:1/mcp' }], antigravity: { command: path.join(root, 'runtime') } });
+    const context = { id: 'agent', folder: root };
+    const session = harness.open(context);
+    const activity: HarnessEvent[] = [];
+    harness.onEvent(event => activity.push(event));
+    const { messages } = await harness.run(session, 'usage-fixture:files').result;
+    const tools = messages.flatMap(message => message.parts).filter(part => part.type === 'tool');
+    expect(tools.map(tool => tool.id)).toEqual(['project', 'unknown', 'nested', 'relative', 'title-only', 'write', 'failed', 'actual-call']);
+    expect(tools.find(tool => tool.id === 'title-only')?.status).toBe('completed');
+    expect(tools.at(-2)).toMatchObject({ kind: 'read', status: 'failed', input: { path: schema }, output: 'Access denied' });
+    expect(tools.at(-1)).toMatchObject({ kind: 'mcp', metadata: { server: 'workspace', tool: 'set-status' } });
+    expect(activity.filter(event => event.type === 'tool.updated').map(event => event.tool.id)).not.toContain('discovery');
+    const saved = harness.getSessionData(session);
+    await harness.release(session);
+    const restored = harness.restoreSession(context, saved);
+    expect(await harness.loadConversation(restored)).toBe(true);
+    const history = harness.readSession(restored).messages.flatMap(message => message.parts).filter(part => part.type === 'tool');
+    expect(history.filter(part => part.id !== 'replay-id')).toEqual(tools);
+  } finally { await harness?.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 it('reports subagent invocations as parent operations and restores their tool rows on replay', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'antigravity-subagent-reporting-'));
   const rawInput = { Role: 'Test investigator', TypeName: 'research', Model: 'inherit', Workspace: 'inherit', Prompt: 'Summarize the failures' };
