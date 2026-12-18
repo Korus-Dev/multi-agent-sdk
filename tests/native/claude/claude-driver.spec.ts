@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { homedir } from 'node:os';
+import { ClaudeAgentSdkTransport } from '../../../src/providers/claude/agent-sdk-transport';
+import { createQueryHarness } from './sdk-query-fixture';
 import { ClaudeHost as ClaudeBackendDriver } from '../../../src/providers/claude/host';
 import type { ClaudeSdkMessage } from '../../../src/providers/claude/protocol';
 import type { ClaudeTurnHandle, ClaudeTurnParams, ClaudeTurnTransport } from '../../../src/providers/claude/transport';
@@ -424,7 +426,9 @@ describe('ClaudeBackendDriver', () => {
       allowAlways: false,
     });
 
-    await expect(driver.interrupt(persistedAgent)).resolves.toStrictEqual({
+    await expect(driver.interrupt(persistedAgent, 'old-turn')).rejects.toThrow(/no longer active/i);
+    expect(transport.lastHandle.interrupt).not.toHaveBeenCalled();
+    await expect(driver.interrupt(persistedAgent, sendResult.turnId)).resolves.toStrictEqual({
       providerSession: { kind: 'claude', conversationId: 'claude-session-existing', transport: 'stdio' },
       turnId: sendResult.turnId,
     });
@@ -957,20 +961,49 @@ describe('ClaudeBackendDriver', () => {
     expect(historyLoader).not.toHaveBeenCalled();
   });
 
-  it('maps plan mode to the Agent SDK plan permission mode without changing the prompt text', async () => {
-    const transport = createFakeTransport();
-    const driver = new ClaudeBackendDriver(transport);
-    const sendResult = driver.sendPrompt(agent, 'build the thing', { planMode: true });
+  it('sends unchanged Plan text, then restores normal permission mode for a native goal', async () => {
+    const sdk = createQueryHarness();
+    const driver = new ClaudeBackendDriver(new ClaudeAgentSdkTransport({ createQuery: sdk.createQuery }));
+    const events: ReturnType<typeof unwrapClaudeConversationEvent>[] = [];
+    driver.onEvent(event => events.push(unwrapClaudeConversationEvent(event)));
+    try {
+      const sending = driver.sendPrompt(agent, 'build the thing', { planMode: true });
+      await vi.waitFor(() => expect(sdk.inputs).toHaveLength(1));
+      expect(sdk.options[0]?.permissionMode).toBe('plan');
+      expect(sdk.inputs[0]?.message.content).toEqual([{ type: 'text', text: 'build the thing' }]);
+      sdk.emit({ type: 'system', subtype: 'init', session_id: 'claude-session-plan' });
+      const { providerSession } = await sending;
+      expect(providerSession).toMatchObject({ kind: 'claude', conversationId: 'claude-session-plan', transport: 'stdio' });
+      sdk.emit({ type: 'result', subtype: 'success', session_id: 'claude-session-plan', is_error: false });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'turn.completed')).toBe(true));
+      const setting = driver.setGoal({ ...agent, providerSession }, 'Ship it');
+      await vi.waitFor(() => expect(sdk.inputs).toHaveLength(2));
+      expect(sdk.runtimes[0]!.setPermissionMode).toHaveBeenCalledWith('default');
+      expect(sdk.inputs[1]?.message.content).toEqual([{ type: 'text', text: '/goal Ship it' }]);
+      await expect(setting).resolves.toMatchObject({ providerSession, goal: { status: 'active', objective: 'Ship it' } });
+    } finally { await driver.close(); }
+  });
 
-    expect(transport.startTurn.mock.calls[0]?.[0]).toMatchObject({
-      prompt: 'build the thing',
-      permissionMode: 'plan',
-    });
-
-    transport.emit({ type: 'system', subtype: 'init', session_id: 'claude-session-plan' });
-    await expect(sendResult).resolves.toMatchObject({
-      providerSession: { kind: 'claude', conversationId: 'claude-session-plan', transport: 'stdio' },
-    });
+  it.each(['error result', 'unexpected end'])('fails the admitted turn once on Claude %s', async outcome => {
+    const sdk = createQueryHarness();
+    const driver = new ClaudeBackendDriver(new ClaudeAgentSdkTransport({ createQuery: sdk.createQuery }));
+    const events: ReturnType<typeof unwrapClaudeConversationEvent>[] = [];
+    driver.onEvent(event => events.push(unwrapClaudeConversationEvent(event)));
+    try {
+      const sending = driver.sendPrompt(agent, 'Review');
+      await vi.waitFor(() => expect(sdk.inputs).toHaveLength(1));
+      sdk.emit({ type: 'system', subtype: 'init', session_id: 'worker' });
+      const { turnId } = await sending;
+      if (outcome === 'error result') {
+        sdk.emit({ type: 'result', subtype: 'error_during_execution', session_id: 'worker', is_error: true, errors: ['Execution failed'] });
+      } else sdk.runtimes[0]!.close();
+      await vi.waitFor(() => expect(events.filter(event => event.type === 'turn.completed')).toMatchObject([
+        { turnId, payload: { turn: { status: 'failed' } } },
+      ]));
+      expect(events.filter(event => event.type === 'error')).toMatchObject([
+        { turnId, payload: { message: expect.stringMatching(outcome === 'error result' ? /error_during_execution|Execution failed/ : /ended unexpectedly/) } },
+      ]);
+    } finally { await driver.close(); }
   });
 
   it('passes provider-neutral attachment descriptors to the Claude transport', async () => {

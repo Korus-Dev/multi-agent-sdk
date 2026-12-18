@@ -11,13 +11,16 @@ const open = (native: object) => {
   return { harness, session: harness.restoreSession({ id: 'main', folder: '/work' }, { provider: 'cursor', data, role: 'main' }) };
 };
 
-it('reports disabled Cursor steering before trying to open a stored conversation', async () => {
+it('rejects unsupported Cursor controls before trying to open a stored conversation', async () => {
   const command = vi.fn(() => null);
   const harness = createHarness('cursor', { client: { name: 'test' }, cursor: { command } });
   try {
     const session = harness.open({ id: 'main', folder: '/work' });
-    expect(harness.getCapabilities(session).steerPrompt).toBe(false);
+    expect(harness.getCapabilities(session)).toMatchObject({ steerPrompt: false, goals: false, conversationFork: false });
     await expect(harness.steerPrompt(session, 'Next')).rejects.toBeInstanceOf(HarnessUnsupportedError);
+    await expect(harness.setGoal(session, 'Finish')).rejects.toBeInstanceOf(HarnessUnsupportedError);
+    const target = harness.open({ id: 'fork', folder: '/work' });
+    await expect(harness.forkConversation(session, target)).rejects.toBeInstanceOf(HarnessUnsupportedError);
     harness.syncSession(session, { data });
     await expect(harness.steerPrompt(session, 'Next')).rejects.toMatchObject({ code: 'unsupported', operation: 'Steering' });
     expect(command).not.toHaveBeenCalled();

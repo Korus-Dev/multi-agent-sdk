@@ -1,6 +1,7 @@
+import { installCursorFixture } from './fixture';
 import { CursorHost } from '../../../src/providers/cursor/host';
 function createBackendDriver(_kind: 'cursor') { return new CursorHost({ stateDirectory: () => root, sessionOptions: { client: { name: 'cpa-workbench', metadataDirectory: 'korus-sessions' } }, instructions: context => 'Your agent ID is ' + context.id }); }
-import { mkdtemp, rename, copyFile, chmod, writeFile, readFile, rm, access, symlink, mkdir, open, realpath } from 'node:fs/promises';
+import { mkdtemp, rename, writeFile, readFile, rm, access, symlink, mkdir, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,13 +27,7 @@ let events: HarnessEvent[];
 const observedPng='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK1cAAAAASUVORK5CYII=';
 const agent = { name: 'Fixture', folder: '', id: 'cursor-fixture', provider: 'cursor' as const, providerDefaults: { kind: 'cursor' as const }, providerSession: undefined };
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'cursor-host-'));
-  vi.stubEnv('HOME', root); vi.stubEnv('PATH', root); vi.stubEnv('SHELL', path.join(root, 'missing-shell')); vi.stubEnv('CURSOR_API_KEY', 'synthetic-must-not-leak');
-  vi.stubEnv('XAI_API_KEY', 'synthetic-must-not-leak'); vi.stubEnv('GROK_API_KEY', 'synthetic-must-not-leak');
-  await copyFile(new URL('./fixtures/acp-agent.cjs', import.meta.url), path.join(root, 'fixture.cjs'));
-  await writeFile(path.join(root, 'agent'), `#!${process.execPath}\nrequire(${JSON.stringify(path.join(root, 'fixture.cjs'))});\n`);
-  await chmod(path.join(root, 'agent'), 0o700);
-  await writeFile(path.join(root, 'version'), '2026.10.22-27dcf5f');
+  root = await installCursorFixture();
   agent.folder = root; events = []; host = createBackendDriver('cursor'); host.onEvent(event => events.push(event));
 });
 afterEach(async () => { vi.useRealTimers(); await host.close(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
@@ -509,8 +504,12 @@ describe('Cursor ACP host transport boundary', () => {
     expect((await snapshot()).messages.flatMap(message => message.parts)).toContainEqual(expect.objectContaining({type:'tool',status:'completed',metadata:expect.objectContaining({plan:'# Synthetic plan',todos:[]})}));
     for (const event of events) if (event.type === 'cursor.conversationEventReceived') expect(isCursorEvent(event.payload.event)).toBe(true);
     await expect(host.respondToAgentRequest({ id: request.id, agentId: agent.id, outcome: { kind: 'decision', decision: 'allow' } })).rejects.toThrow(/pending/i);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const next = await host.sendPrompt({ ...agent, providerSession: first.providerSession }, 'extension');
     await vi.waitFor(async () => expect((await snapshot()).clientRequests).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    vi.useRealTimers();
+    expect((await snapshot()).activeTurnId).toBe(next.turnId);
     await host.interrupt(agent, next.turnId);
     expect((await snapshot()).clientRequests).toStrictEqual([]);
   });
@@ -570,6 +569,8 @@ describe('Cursor ACP host transport boundary', () => {
   it.each(['2026.10.07-old', 'grok 1.0.112', 'other 2.0.21', 'grok 2.0.21 [legacy]'])('rejects unsupported %s before starting ACP', async version => {
     await writeFile(path.join(root, 'version'), version);
     await expect(host.sendPrompt(agent, 'hello')).rejects.toThrow('2026.10.08');
+    expect(events).toContainEqual(expect.objectContaining({ type: 'provider.authenticationChanged',
+      payload: expect.objectContaining({ connected: false, state: expect.objectContaining({ supported: false }) }) }));
     await expect(access(path.join(root, 'wire.jsonl'))).rejects.toThrow();
   });
   it('refuses an incompatible handshake before creating a conversation', async () => {

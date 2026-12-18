@@ -78,7 +78,8 @@ describe('Codex SDK → app-owned projections', () => {
     session.setSnapshot({ goal });
     await expect(driver.setGoal(sdkAgent(), 'finish')).resolves.toMatchObject({ goal });
     await expect(driver.clearGoal(sdkAgent())).resolves.toMatchObject({ cleared: true });
-    expect(session.handle.setGoal).toHaveBeenCalledWith('finish', undefined);
+    expect(session.handle.setGoal).toHaveBeenCalledExactlyOnceWith('finish', undefined);
+    expect(session.handle.sendMessage).not.toHaveBeenCalled();
     expect(session.handle.clearGoal).toHaveBeenCalledOnce();
   });
 

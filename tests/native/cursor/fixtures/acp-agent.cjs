@@ -4,10 +4,25 @@ const path = require('node:path');
 const readline = require('node:readline');
 const unified = fs.existsSync(path.join(__dirname, 'unified'));
 if (process.env.XAI_API_KEY || process.env.GROK_API_KEY) process.exit(98);
-if (process.argv[2] === '--no-auto-update') process.argv.splice(2,1);
-if (process.argv[2] === '--version') { console.log(fs.readFileSync(path.join(__dirname, 'version'), 'utf8')); process.exit(); }
-if (process.argv[2] === 'status') { console.log(fs.existsSync(path.join(__dirname, 'status.json')) ? fs.readFileSync(path.join(__dirname, 'status.json'),'utf8') : JSON.stringify({ isAuthenticated: true })); process.exit(); }
-if (process.argv[2] !== 'acp' || process.env.NO_OPEN_BROWSER !== '1' || process.env.CURSOR_API_KEY) process.exit(99);
+const file = name => path.join(__dirname, name);
+const args = process.argv.slice(2);
+if (args[0] === '--no-auto-update') args.shift();
+if (args[0] !== 'acp') {
+  const action = args[0];
+  const isolated = process.env.AGENT_CLI_CREDENTIAL_STORE === 'file';
+  const status = file(isolated ? 'private-status.json' : 'status.json');
+  fs.appendFileSync(file('cli.jsonl'), JSON.stringify({args:process.argv.slice(2), browser:process.env.NO_OPEN_BROWSER,
+    ...(isolated ? { childHome: process.env.HOME } : {}), home:process.env.CURSOR_CONFIG_DIR, credentials:!!(process.env.CURSOR_API_KEY || process.env.CURSOR_AUTH_TOKEN)}) + '\n');
+  if (fs.existsSync(file('hold-' + action))) { setInterval(() => {}, 1000); return; }
+  if (action === '--version') console.log(fs.readFileSync(file('version'), 'utf8'));
+  else if (action === 'status') console.log(fs.existsSync(status) ? fs.readFileSync(status,'utf8') : JSON.stringify({isAuthenticated:!isolated}));
+  else if (action === 'login' || action === 'logout') {
+    fs.rmSync(file('hold-status'), {force:true});
+    fs.writeFileSync(status, JSON.stringify({isAuthenticated:action === 'login'}));
+  } else process.exit(98);
+  return;
+}
+if (process.env.NO_OPEN_BROWSER !== '1' || process.env.CURSOR_API_KEY) process.exit(99);
 const log = value => fs.appendFileSync(path.join(__dirname, 'wire.jsonl'), JSON.stringify(value) + '\n');
 const historyFile = path.join(__dirname, 'history.json');
 const history = () => fs.existsSync(historyFile) ? JSON.parse(fs.readFileSync(historyFile, 'utf8')) : {};
@@ -83,8 +98,20 @@ async function review(text,reply) {
   } else await call('finish_review_round',{findingCount:0});
   update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Review turn complete.'}});reply({stopReason:'end_turn'});
  } finally {child.stdin.end();}
-}readline.createInterface({ input: process.stdin }).on('line', line => {
+}
+async function pauseAt(name) {
+  if (!name || !fs.existsSync(file('hold-' + name))) return;
+  await new Promise(resolve => {
+    const watcher = fs.watch(__dirname, () => {
+      if (fs.existsSync(file('release-' + name))) { watcher.close(); resolve(); }
+    });
+    log({ fixture: name + '-held' });
+  });
+}
+readline.createInterface({ input: process.stdin }).on('line', async line => {
   const value = JSON.parse(line); log(value);
+  if (value.method === 'session/list') await pauseAt('fence');
+  if (value.method === 'session/set_config_option') await pauseAt('config');
   const reply = result => send({ id: value.id, result });
   if (value.method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: fs.existsSync(path.join(__dirname, 'no-list')) ? {} : { list: {} } }, authMethods: unified ? (fs.existsSync(path.join(__dirname, 'no-cache')) ? [{id:'grok.com'}] : [{id:'cached_token'}, {id:'grok.com'}]) : [{ id: 'cursor_login', name: 'Cursor Login' }] });
   else if (value.method === 'authenticate') reply({});
@@ -93,6 +120,7 @@ async function review(text,reply) {
     if(fs.existsSync(path.join(__dirname,'catalog-error.json'))) {send({id:value.id,error:JSON.parse(fs.readFileSync(path.join(__dirname,'catalog-error.json'),'utf8'))});return;}
     if(fs.existsSync(path.join(__dirname,'catalog-result.json'))) {reply(JSON.parse(fs.readFileSync(path.join(__dirname,'catalog-result.json'),'utf8')));return;}
     reply({models:configOptions[0].options.map(option=>({...option,configOptions:[...controlsFor(option.value),...(rich?contextsFor(option.value,true):[])]}))});
+    if (fs.existsSync(file('exit-after-catalog'))) process.stdout.end();
   }
   else if (value.method === 'session/new') { mcpServers = value.params.mcpServers; if (!fs.existsSync(path.join(__dirname, 'hold-new'))) reply({ sessionId, ...settings() }); }
   else if (value.method === 'session/set_config_option') {

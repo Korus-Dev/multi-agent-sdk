@@ -64,6 +64,31 @@ describe(`Codex SDK → ${product.name} backend lifecycle`, () => {
     expect((await driver.steerPrompt!(sdkAgent(), 'Also this')).turnId).toBe('running');
   });
 
+  it('refuses an interrupt without a current turn or for a turn that has been replaced', async () => {
+    const { driver, conversation } = setup();
+    const agent = sdkAgent();
+    const native = conversation('conversation-a');
+    await expect(driver.interrupt(agent)).rejects.toThrow(/no active/i);
+    native.setSnapshot({ busy: true, activeTurnId: 'next', turnIds: ['old', 'next'] });
+    await expect(driver.interrupt(agent, 'old')).rejects.toThrow(/no longer active/i);
+    expect(native.handle.interrupt).not.toHaveBeenCalled();
+    await expect(driver.interrupt(agent, 'next')).resolves.toMatchObject({ turnId: 'next' });
+    expect(native.handle.interrupt).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('withholds the first prompt when Codex rejects planMode=%s', async planMode => {
+    const { driver, conversation, host } = setup();
+    const agent = { ...sdkAgent(), providerSession: undefined };
+    host.createConversation.mockResolvedValue(sdkSnapshot('conversation-a', { planMode: !planMode }));
+    const native = conversation('conversation-a');
+    native.setSnapshot({ planMode: !planMode });
+    const { handle } = native;
+    handle.updateSettings.mockRejectedValueOnce(new Error('Plan mode unavailable'));
+    await expect(driver.sendPrompt(agent, 'Review', { planMode })).rejects.toThrow('Plan mode unavailable');
+    expect(handle.updateSettings).toHaveBeenCalledWith({ planMode });
+    expect(handle.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('creates a user conversation in the assigned folder and sends prepared options to that handle', async () => {
     const { driver, host, conversation } = setup();
     const agent = { ...sdkAgent(), providerSession: undefined };
