@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { AgentRequestResponse } from '../../conversations/agent-request';
 import path from 'node:path';
@@ -19,7 +20,7 @@ export { isCursorAuthenticationFailure } from './rpc-errors';
 
 const teamSwitched = 'Your team has switched. Reconnect Cursor in Settings.';
 const policyDenied = 'Cursor ACP is blocked by your team policy. Contact your administrator.';
-export type CursorSessionOptions = { unified?: boolean; client?: { name: string; version?: string; metadataDirectory?: string }; resolveCommand?: () => string | null; agentId: string; cwd: string; presentToolCall?: (call: McpToolCall) => string | undefined; permissionMode?: 'default' | 'full-access'; runtime?: CursorRuntime; sessionId?: string; catalogOnly?: boolean; mcpServers?: unknown[]; appMcpServerName?: string; signal: AbortSignal; changed(event: CursorConversationEvent): void; disconnected(error: Error): void; usage?(sample: { sessionId: string; turnId: string; tokens: Consumption }): void };
+export type CursorSessionOptions = { unified?: boolean; client?: { name: string; version?: string; metadataDirectory?: string }; resolveCommand?: () => string | null; agentId: string; cwd: string; presentToolCall?: (call: McpToolCall) => string | undefined; permissionMode?: 'default' | 'full-access'; runtime?: CursorRuntime; sessionId?: string; catalogOnly?: boolean; mcpServers?: unknown[]; appMcpServerName?: string; appMcpServerNames?: readonly string[]; signal: AbortSignal; changed(event: CursorConversationEvent): void; disconnected(error: Error): void; usage?(sample: { sessionId: string; turnId: string; tokens: Consumption }): void };
 
 /** One agent/session; framing, request deadlines and process teardown remain in the shared transport. */
 export class CursorSession {
@@ -209,6 +210,7 @@ export class CursorSession {
   }
   get snapshot() { return this.transcript.replica.getSnapshot(); }
   get sessionId() { return this.snapshot.sessionId; }
+  hasMcpServers(servers: unknown[]) { return isDeepStrictEqual(this.options.mcpServers ?? [], servers); }
   get isClosed() { return this.disposed; }
   get cwd() { return this.options.cwd; }
   prompt(text: string, wireText: string, metadata?: Message['metadata'], attachments: unknown[] = [], parts: MessagePart[] = []): { turnId: string; completion: Promise<void> } {
@@ -360,15 +362,17 @@ export class CursorSession {
     });
   }
   private appMcpPermission(call: Record<string, unknown>, options: unknown): string | undefined {
-    const name = this.options.appMcpServerName;
-    if (!name || call.kind !== 'other' || this.options.mcpServers?.filter(server => record(server) && server.name === name).length !== 1) return;
+    if (call.kind !== 'other') return;
     // Cursor's permission callback omits rawInput. Bind it to an observed tool in
     // this turn; display titles cannot establish an MCP server's identity.
     const part = this.snapshot.messages.filter(message => message.turnId === this.snapshot.activeTurnId)
       .flatMap(message => message.parts).find(part => part.type === 'tool' && part.id === call.toolCallId);
     if (part?.type !== 'tool' || part.metadata?.cursorToolKind !== 'other' || part.status !== 'running') return;
     const input = part.metadata?.cursorMcpInput;
-    if (!record(input) || input.providerIdentifier !== name || typeof input.toolName !== 'string' || !input.toolName) return;
+    if (!record(input) || typeof input.toolName !== 'string' || !input.toolName) return;
+    const name = input.providerIdentifier;
+    if (typeof name !== 'string' || !name || (name !== this.options.appMcpServerName && !this.options.appMcpServerNames?.includes(name))) return;
+    if (this.options.mcpServers?.filter(server => record(server) && server.name === name).length !== 1) return;
     if ('rawInput' in call && (!record(call.rawInput) || call.rawInput.providerIdentifier !== name || call.rawInput.toolName !== input.toolName)) return;
     const once = Array.isArray(options) ? options.filter(option => record(option) && option.kind === 'allow_once' && typeof option.optionId === 'string' && option.optionId.trim()) : [];
     return once.length === 1 ? once[0].optionId as string : undefined;

@@ -32,7 +32,7 @@ export class AntigravityHarness extends SessionHarness<'antigravity'> {
     return {
       ...sharedProviderOptions(options, permissionOf),
       antigravity: {
-        client: { ...options.client, ...(options.trustedMcpServerName ? { trustedMcpServerName: options.trustedMcpServerName } : {}) },
+        client: { ...options.client, ...(options.trustedMcpServerNames ? { trustedMcpServerNames: options.trustedMcpServerNames } : {}), ...(options.trustedMcpServerName ? { trustedMcpServerName: options.trustedMcpServerName } : {}) },
         ...(options.presentToolCall ? { presentToolCall: options.presentToolCall } : {}),
         ...(instructions ? { instructions: (native: ProviderContext, { planMode }: { planMode: boolean }) => instructions(harnessContext(native, permissionOf), { planMode }) } : {}),
         ...(options.antigravity?.command ? { resolveRuntime: () => resolveAcpRuntime({ command: options.antigravity?.command }) } : {}),

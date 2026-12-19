@@ -4,9 +4,10 @@ import type { ExecutionSelectionOverrides } from './contracts/execution';
  * `auto` explicitly trusts the selected tools (Codex/Claude only; ACP rejects it).
  * `required: true` requires connection at startup (Codex only; other providers reject it).
  * `required: false` leaves startup optional; providers without startup enforcement accept it as a no-op.
+ * `alwaysLoad: true` requests upfront tool definitions where supported. False or omitted keeps native defaults.
  * There is no portable forced-human approval mode: native permission policy remains authoritative.
  */
-export type HarnessMcpPolicy = { approval?: 'inherit' | 'auto'; required?: boolean };
+export type HarnessMcpPolicy = { approval?: 'inherit' | 'auto'; required?: boolean; alwaysLoad?: boolean };
 export type HarnessMcpServer = HarnessMcpPolicy & { name: string; url: string; enabledTools: readonly string[] };
 export type HarnessMcpEndpoint = Omit<HarnessMcpServer, 'enabledTools'> & { enabledTools?: readonly string[] };
 export type HarnessJsonValue = null | boolean | number | string | HarnessJsonValue[] | { [key: string]: HarnessJsonValue };

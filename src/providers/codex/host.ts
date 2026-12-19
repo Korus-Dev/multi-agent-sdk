@@ -273,6 +273,7 @@ export class CodexHost {
       sendMessageToThread: (threadId, prompt, options) => this.messagesController.sendToThread(threadId, prompt, options),
     });
     this.messagesController = new CodexHostMessagesController(this.client, {
+      preparePrompt: (threadId, content) => this.lifecycle.preparePrompt(threadId, content),
       ...(this.options.isAppPlugin ? { isAppPlugin: this.options.isAppPlugin } : {}),
       loadSkillsForThread: async threadId => {
         const runtime = this.requireRuntime(threadId);

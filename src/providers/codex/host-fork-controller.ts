@@ -183,6 +183,7 @@ export class CodexHostForkController {
       loadingStrategy: effectiveLoadingStrategy,
       historyItemsView,
       mcpServers,
+      ...(extension.promptMcp ? { extension } : {}),
     });
     const summary = { ...threadToSummary(response.thread), turnCount: turns.length };
     this.host.patch({

@@ -391,7 +391,7 @@ export class ClaudeAgentSdkTransport implements ClaudeTurnTransport {
         ...claudeQueryOptions({ cwd: input.cwd, prompt: input.prompt, appendSystemPrompt: input.developerInstructions, ...selection }, sessionId, null, canUseTool, this.options),
         persistSession: false,
         tools: [],
-        mcpServers: Object.fromEntries(servers.map(server => [server.name, {type: 'http' as const, url: server.url}])),
+        mcpServers: Object.fromEntries(servers.map(server => [server.name, httpServer(server.url, server.alwaysLoad)])),
         ...(allowedTools.length ? {allowedTools} : {}),
         ...(input.outputSchema ? { outputFormat: { type: 'json_schema' as const, schema: input.outputSchema as Record<string, unknown> } } : {}),
       },
@@ -746,6 +746,10 @@ function createActiveTurn(
   };
 }
 
+function httpServer(url: string, alwaysLoad?: boolean) {
+  return { type: 'http' as const, url, ...(alwaysLoad === true ? { alwaysLoad: true } : {}) };
+}
+
 function claudeQueryOptions(
   params: ClaudeTurnParams,
   sessionId: string,
@@ -779,20 +783,10 @@ function claudeQueryOptions(
     ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId, ...(params.title ? { title: params.title } : {}) }),
     ...(params.mcpServerUrl || Object.keys(params.hostedMcpServerUrls ?? {}).length > 0
       ? {
-          mcpServers: {
-            ...(params.mcpServerUrl ? {
-              [params.mcpServerName ?? transportOptions.client?.mcpServerName ?? 'application']: {
-                type: 'http' as const,
-                url: params.mcpServerUrl,
-              },
-            } : {}),
-            ...Object.fromEntries(
-              Object.entries(params.hostedMcpServerUrls ?? {}).map(([serverId, url]) => [
-                serverId,
-                { type: 'http' as const, url },
-              ]),
-            ),
-          },
+          mcpServers: Object.fromEntries(Object.entries({
+            ...(params.mcpServerUrl ? { [params.mcpServerName ?? transportOptions.client?.mcpServerName ?? 'application']: params.mcpServerUrl } : {}),
+            ...params.hostedMcpServerUrls,
+          }).map(([name, url]) => [name, httpServer(url, params.alwaysLoadMcpServers?.includes(name))])),
         }
       : {}),
     stderr: (data) => {
@@ -853,6 +847,7 @@ function sessionConfigurationKey(params: ClaudeTurnParams): string {
     appendSystemPrompt: params.appendSystemPrompt ?? null,
     mcpServerUrl: params.mcpServerUrl ?? null,
     mcpServerName: params.mcpServerName ?? null,
+    alwaysLoadMcpServers: params.alwaysLoadMcpServers ?? [],
     hostedMcpServerUrls: params.hostedMcpServerUrls ?? {},
     allowedTools: params.allowedTools ?? [],
     enabledMcpTools: params.enabledMcpTools,

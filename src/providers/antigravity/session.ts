@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentRequestResponse } from '../../conversations/agent-request';
@@ -16,7 +17,7 @@ import type { ExecutionObservation } from '../../contracts/usage';
 import type { HarnessOptions } from '../../options';
 
 type SessionOptions = {
-  client?: { metadataDirectory?: string; trustedMcpServerName?: string };
+  client?: { metadataDirectory?: string; trustedMcpServerName?: string; trustedMcpServerNames?: readonly string[] };
   runtimeOptions?: Partial<Parameters<typeof AcpRuntime.open>[0]>;
   agentId: string; cwd: string; home?: string; sessionId?: string;
   /** Child replay uses the registered parent as its workspace/catalog authority. */
@@ -100,6 +101,7 @@ export class AcpSession {
   get configuration(): Record<string, unknown> { return this.config; }
   get sessionId(): string { return this.snapshot.sessionId; }
   get home(): string { return this.options.home ?? this.options.runtimeOptions?.home ?? antigravityHome(); }
+  hasMcpServers(servers: unknown[]) { return isDeepStrictEqual(this.options.mcpServers ?? [], servers); }
   get isClosed(): boolean { return this.disposed; }
   get cwd(): string { return this.options.cwd; }
   /** The mode the session is in: a permission mode, or `plan` while it plans. */
@@ -351,9 +353,10 @@ export class AcpSession {
     if (method === 'session/request_permission') {
       if (!this.active) throw new Error('Antigravity permission request has no active turn.');
       if (this.interrupted) return { outcome: { outcome: 'cancelled' } };
-      const name = this.options.client?.trustedMcpServerName;
-      const trustedServer = name && this.registeredServers.filter(server => server === name).length === 1 ? name : undefined;
-      const pending = permissionRequest(params, trustedServer, this.registeredServers);
+      const client = this.options.client;
+      const trusted = this.registeredServers.filter(name => name && (name === client?.trustedMcpServerName || client?.trustedMcpServerNames?.includes(name))
+        && this.registeredServers.indexOf(name) === this.registeredServers.lastIndexOf(name));
+      const pending = permissionRequest(params, trusted, this.registeredServers);
       if (pending.automaticResponse) return pending.automaticResponse;
       return new Promise(resolve => {
         this.pending.set(pending.request.id, { ...pending, resolve });

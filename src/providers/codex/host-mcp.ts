@@ -1,3 +1,4 @@
+import type { HarnessMcpEndpoint } from '../../generation';
 import { isAbsolute } from 'node:path';
 import type { JsonValue } from '../../core/codex-host';
 
@@ -24,10 +25,22 @@ export type CodexMcpServerDefinition = {
   transport: CodexMcpServerTransport;
   toolApprovalMode?: CodexMcpServerToolApprovalMode;
   required?: boolean;
+  alwaysLoad?: boolean;
   enabledTools?: readonly string[];
   startupTimeoutMs?: number;
   toolTimeoutMs?: number;
 };
+
+export function codexMcpServers(servers: readonly HarnessMcpEndpoint[], trusted?: string, additional?: readonly string[]): CodexMcpServerDefinition[] {
+  return servers.map(server => ({
+    name: server.name,
+    transport: { type: 'http', url: server.url },
+    ...(server.enabledTools ? { enabledTools: [...server.enabledTools] } : {}),
+    ...(server.name === trusted || additional?.includes(server.name) ? { toolApprovalMode: 'approve' } : server.approval === 'auto' ? { toolApprovalMode: 'auto' } : {}),
+    ...(server.required === undefined ? {} : { required: server.required }),
+    ...(server.alwaysLoad === true ? { alwaysLoad: true } : {}),
+  }));
+}
 
 export function normalizeMcpServers(
   definitions: readonly CodexMcpServerDefinition[],
@@ -73,6 +86,7 @@ export function normalizeMcpServers(
       name,
       transport,
       ...(toolApprovalMode === undefined ? {} : { toolApprovalMode }),
+      ...(definition.alwaysLoad === true ? { alwaysLoad: true } : {}),
       ...(definition.required === undefined ? {} : { required: definition.required }),
       ...(enabledTools === undefined ? {} : { enabledTools }),
       ...(startupTimeoutMs === undefined ? {} : { startupTimeoutMs }),
@@ -182,6 +196,8 @@ export function mcpServerConfig(
       server.default_tools_approval_mode = definition.toolApprovalMode;
     }
     if (definition.required !== undefined) server.required = definition.required;
+    // Code Mode alone can hide a tool from the initial model list even with search disabled.
+    if (definition.alwaysLoad === true) server.omit_tools_from = ['code_mode', 'deferred'];
     if (definition.enabledTools !== undefined) server.enabled_tools = [...definition.enabledTools];
     if (definition.startupTimeoutMs !== undefined) server.startup_timeout_sec = definition.startupTimeoutMs / 1000;
     if (definition.toolTimeoutMs !== undefined) server.tool_timeout_sec = definition.toolTimeoutMs / 1000;

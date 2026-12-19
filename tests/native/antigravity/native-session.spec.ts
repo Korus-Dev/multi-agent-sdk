@@ -321,12 +321,34 @@ describe('Antigravity native session', () => {
       .toStrictEqual({ outcome: { outcome: 'selected', optionId: 'native-deny-9' } });
   });
 
+  it('reloads the same session with the ordinary catalog after a structured mention', async () => {
+    const host = new AntigravityHost({ resolveRuntime: fixtureRuntime, home: () => path.join(root, 'home'),
+      mcpServers: (_, content) => content?.some(part => part.type === 'mention') ? [sessionMcpServer('http://localhost/selected')] : [],
+    });
+    const agent: Agent = { id: 'catalog', provider: 'antigravity', folder: root };
+    const events: HarnessEvent[] = [];
+    host.onEvent(event => events.push(event));
+    const registration = async () => JSON.parse(await readFile(path.join(root, 'fixture-session.json'), 'utf8'));
+    try {
+      const first = await host.sendPrompt(agent, 'hello', { content: [{ type: 'mention', kind: 'custom', id: 'tool', value: 'tool', label: 'hello' }] });
+      agent.providerSession = first.providerSession;
+      await vi.waitFor(() => expect(events.some(event => event.type === 'antigravity.conversationEventReceived' && event.payload.event.type === 'turn.completed')).toBe(true));
+      expect((await registration()).mcpServers).toHaveLength(1);
+      await host.sendPrompt(agent, 'hello');
+      expect(await registration()).toMatchObject({ sessionId: first.providerSession.conversationId, mcpServers: [] });
+    } finally { await host.close(); }
+  });
+
   it.each([
     { sessionId: undefined, mode: 'accept-edits', tool: 'set_status' },
     { sessionId: 'stored-session', mode: 'default', tool: 'finish_turn' },
     { sessionId: undefined, mode: 'default', tool: 'report_finding' },
-  ])('pre-authorizes the supplied Korus server in $mode for $tool (session $sessionId)', async ({ sessionId, mode, tool }) => {
-    const { session, changed } = await open(sessionId, { mcpServers: [sessionMcpServer('http://127.0.0.1:1/mcp?agentId=agent')] });
+    { sessionId: 'stored-session', mode: 'default', tool: 'lookup', additional: true },
+  ])('pre-authorizes the supplied Korus server in $mode for $tool (session $sessionId)', async ({ sessionId, mode, tool, additional }) => {
+    const { session, changed } = await open(sessionId, {
+      ...(additional ? { client: { trustedMcpServerName: 'other', trustedMcpServerNames: [product.mcpServerName] } } : {}),
+      mcpServers: [sessionMcpServer('http://127.0.0.1:1/mcp?agentId=agent')],
+    });
     await session.setMode(mode);
     await session.prompt(`permission-fixture:${JSON.stringify(mcpPermission(tool, await registeredMcpName()))}`).completion;
     const response = JSON.parse(await readFile(path.join(root, 'permission-response.json'), 'utf8'));

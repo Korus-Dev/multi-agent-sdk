@@ -31,20 +31,37 @@ it('uses the embedding app identity and lets that app handle plan-exit permissio
   } finally { await transport.close(); }
 });
 
+it('refreshes a live Claude query when only the upfront server selection changes', async () => {
+  const harness = createQueryHarness();
+  const transport = new ClaudeAgentSdkTransport({ createQuery: harness.createQuery });
+  const params = { cwd: '/tmp/project', sessionId: 'ledger-session', prompt: 'Review', mcpServerName: 'ledger', mcpServerUrl: 'http://localhost/ledger' };
+  try {
+    for (const [index, servers] of [['ledger'], []].entries()) {
+      const turn = transport.startTurn({ ...params, alwaysLoadMcpServers: servers }, () => {});
+      await vi.waitFor(() => expect(harness.inputs).toHaveLength(index + 1));
+      harness.emit({ type: 'result', subtype: 'success', session_id: params.sessionId, is_error: false });
+      await turn.done;
+    }
+    expect(harness.options[0]?.mcpServers?.ledger).toHaveProperty('alwaysLoad', true);
+    expect(harness.options[1]?.resume).toBe(params.sessionId);
+    expect(harness.options[1]?.mcpServers?.ledger).toEqual({ type: 'http', url: params.mcpServerUrl });
+  } finally { await transport.close(); }
+});
+
 it('runs a scoped text request with app-supplied MCP tools', async () => {
   const harness = createQueryHarness();
   const transport = new ClaudeAgentSdkTransport({ createQuery: harness.createQuery });
   try {
     const result = transport.generateText({ cwd: '/tmp/project', prompt: 'Find the applicable tax rule', mcpServers: [
-      { name: 'tax_rules', url: 'http://127.0.0.1:1234/rules', approval: 'auto', enabledTools: ['lookup_rules'] },
+      { name: 'tax_rules', url: 'http://127.0.0.1:1234/rules', alwaysLoad: true, approval: 'auto', enabledTools: ['lookup_rules'] },
     ] });
     await vi.waitFor(() => expect(harness.inputs).toHaveLength(1));
-    expect(harness.options[0]).toMatchObject({ persistSession: false, tools: [],
-      mcpServers: { tax_rules: { type: 'http', url: 'http://127.0.0.1:1234/rules' } },
-      allowedTools: ['mcp__tax_rules__lookup_rules'],
-    });
     harness.emit({ type: 'result', subtype: 'success', session_id: 'utility', is_error: false, result: 'Rule 42' });
     await expect(result).resolves.toStrictEqual({ text: 'Rule 42' });
+    expect(harness.options[0]).toMatchObject({ persistSession: false, tools: [],
+      mcpServers: { tax_rules: { type: 'http', url: 'http://127.0.0.1:1234/rules', alwaysLoad: true } },
+      allowedTools: ['mcp__tax_rules__lookup_rules'],
+    });
   } finally { await transport.close(); }
 });
 

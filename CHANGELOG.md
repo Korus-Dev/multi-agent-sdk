@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Apps can choose MCP servers from structured prompt content on each turn and explicitly trust multiple app-owned servers.
+- Apps can request upfront MCP tool definitions per server with `alwaysLoad: true`. Codex and Claude Code support the hint. Cursor and Antigravity accept it without changing their behavior.
+
 ## 0.32.0 (2026-12-17)
 
 - Antigravity omits routine MCP tool schema reads from the transcript while keeping failed reads and actual tool calls visible.

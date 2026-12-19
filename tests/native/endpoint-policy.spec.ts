@@ -44,6 +44,16 @@ it('maps explicit Codex auto approval and required independently', () => {
   const server = configure('codex', [endpoint({ approval: 'auto', required: false })]).config['mcp_servers.tools'];
   expect(server).toMatchObject({ default_tools_approval_mode: 'auto', required: false });
 });
+it('leaves other Codex servers on native exposure when one requests direct tools', () => {
+  const config = configure('codex', [endpoint({ alwaysLoad: true }), endpoint({ name: 'other', alwaysLoad: false })]).config;
+  expect(config['mcp_servers.tools']).toHaveProperty('omit_tools_from');
+  expect(config['mcp_servers.other']).not.toHaveProperty('omit_tools_from');
+});
+it.each(['cursor', 'antigravity'] as const)('accepts alwaysLoad on %s without changing its ACP server or tool filter', provider => {
+  const ordinary = configure(provider, [endpoint()]);
+  expect(configure(provider, [endpoint({ alwaysLoad: true })])).toEqual(ordinary);
+  expect(ordinary[0].env).toContainEqual({ name: 'HARNESS_ACP_MCP_TOOLS', value: '["read"]' });
+});
 it.each(['claude','cursor','antigravity'] as const)('rejects required:true for %s', provider => {
   expect(() => configure(provider, [endpoint({ required: true })])).toThrow(/required/);
 });

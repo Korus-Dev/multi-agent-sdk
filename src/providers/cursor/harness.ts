@@ -39,7 +39,6 @@ export class CursorHarness extends SessionHarness<'cursor'> {
       cursor: {
         ...(options.cursor?.command ? { resolveCommand: options.cursor.command } : {}),
         ...(options.cursor?.steeringFallback ? { steeringFallbackEnabled: options.cursor.steeringFallback } : {}),
-        ...(options.trustedMcpServerName ? { trustedMcpServerName: options.trustedMcpServerName } : {}),
         sessionOptions: { client: options.client, ...(options.cursor?.command ? { resolveCommand: options.cursor.command } : {}), ...(options.presentToolCall ? { presentToolCall: options.presentToolCall } : {}) },
       },
     };
@@ -49,6 +48,8 @@ export class CursorHarness extends SessionHarness<'cursor'> {
   static createHost<Context extends ProviderContext = ProviderContext>(options: CursorProviderOptions<Context>): ProviderDriver<Context, ProviderEvent> {
     const home = providerHome(options);
     return new CursorHost({ ...options.cursor,
+      ...(options.trustedMcpServerName ? { trustedMcpServerName: options.trustedMcpServerName } : {}),
+      ...(options.trustedMcpServerNames ? { trustedMcpServerNames: options.trustedMcpServerNames } : {}),
       ...(home ? { runtime: cursorRuntime({ isolated: true, homePath: home }, options.cursor?.runtime?.environment) } : {}),
       stateDirectory: options.stateDirectory ?? options.cursor?.stateDirectory,
       instructions: options.instructions ?? options.cursor?.instructions,

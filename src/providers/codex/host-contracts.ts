@@ -52,12 +52,18 @@ export type CodexDynamicTool = {
 };
 
 export type CodexThreadStartExtension = {
+  promptMcp?: {
+    current: Record<string, JsonValue>;
+    needsResume?: boolean;
+    resolve(content?: SendMessageOptions['content']): Record<string, JsonValue>;
+  };
   baseInstructions?: string;
   config?: Readonly<Record<string, JsonValue>>;
   developerInstructions?: string;
 };
 
 export type CodexConversationHostOptions = {
+  initialContent?: SendMessageOptions['content'];
   extensionContext?: unknown;
   /** Replaces the host MCP definitions for this conversation. Main-process only. */
   mcpServers?: readonly CodexMcpServerDefinition[];
@@ -108,6 +114,7 @@ export type CodexHostExtension = {
   dynamicTools?: readonly CodexDynamicTool[];
   configureConversation?: (context: {
     operation: 'start' | 'resume';
+    initialContent?: SendMessageOptions['content'];
     conversationId: string | null;
     cwd?: string;
     createOptions?: Readonly<CreateCodexConversationOptions>;

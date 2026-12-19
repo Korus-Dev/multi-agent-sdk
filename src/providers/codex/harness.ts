@@ -1,6 +1,7 @@
 import type { ProviderContext } from '../../context';
 import type { ProviderCapabilities, ProviderConversationRef, ProviderDefaults, ProviderSessionData } from '../../contracts';
 import type { ProviderDriver, ProviderEvent } from '../../driver';
+import type { PromptPart } from '../../core/prompt-content';
 import type { HarnessPromptScope } from '../../generation';
 import type { HarnessCapabilities, Turn } from '../../consumer-types';
 import type { HarnessConversationConfig, HarnessOptions } from '../../options';
@@ -12,7 +13,7 @@ import { replicaProjection, type HarnessProjection } from '../../harness-project
 import { createCodexConversationReplica } from '../../core/codex-conversation-replica';
 import { approvalAgentRequest, requestFromClientRequest } from '../../conversations/agent-request';
 import { createCodexHost, type CodexHost, type CodexHostOptions } from './index';
-import { mcpServerConfig } from './host-mcp';
+import { codexMcpServers, mcpServerConfig } from './host-mcp';
 import { CodexHostAdapter, conversationMessages, type CodexHostAdapterOptions } from './host-adapter';
 import { CodexHostController } from './host-controller';
 import { codexActivity } from './activity';
@@ -92,14 +93,19 @@ export class CodexHarness extends ProviderHarness<'codex'> {
     const hostOptions = { ...nativeHostOptions, ...(home ? { codexHome: home } : {}) };
     const host = options.codex?.existingHost ?? createCodexHost({ ...hostOptions, autoSelectFirstConversation: false,
       clientInfo: hostOptions.clientInfo ?? { name: options.client.name, title: options.client.title ?? options.client.name, version: options.client.version ?? '1' },
-      extensions: [...hostOptions.extensions ?? [], { configureConversation: ({ extensionContext }) => {
+      extensions: [...hostOptions.extensions ?? [], { configureConversation: ({ extensionContext, initialContent }) => {
         const binding = extensionContext as CodexBinding<Context> | undefined;
         if (!binding?.context) return {};
+        const catalog = (content?: readonly PromptPart[]) => mcpServerConfig(codexMcpServers(
+          mcpEndpoints(options, 'codex', codexHarnessCapabilities, binding.context, content),
+          options.trustedMcpServerName, options.trustedMcpServerNames,
+        ));
         const build = (app?: HarnessConversationConfig) => {
+          const current = !binding.scope && options.mcpServers ? catalog(initialContent) : undefined;
           const instructions = binding.scope?.developerInstructions ?? app?.developerInstructions ?? options.instructions?.(binding.context);
           return {
             ...(app?.config ? { config: app.config } : {}),
-            ...(!binding.scope && options.mcpServers ? { config: { ...app?.config, ...mcpServerConfig(mcpEndpoints(options, 'codex', codexHarnessCapabilities, binding.context).map(server => ({ name: server.name, transport: { type: 'http', url: server.url }, ...(server.enabledTools ? { enabledTools: [...server.enabledTools] } : {}), ...(server.name === options.trustedMcpServerName ? { toolApprovalMode: 'approve' as const } : server.approval === 'auto' ? { toolApprovalMode: 'auto' as const } : {}), ...(server.required === undefined ? {} : { required: server.required }) }))) } } : {}),
+            ...(current ? { config: { ...app?.config, ...current }, promptMcp: { current, resolve: catalog } } : {}),
             ...(instructions === undefined ? {} : { developerInstructions: instructions }),
           };
         };
@@ -111,6 +117,7 @@ export class CodexHarness extends ProviderHarness<'codex'> {
       ...options.codex?.adapter,
       extensionContext: (context, scope) => ({ context, scope } satisfies CodexBinding<Context>),
       formatPrompt: options.formatPrompt ?? options.codex?.adapter?.formatPrompt,
+      ...(options.trustedMcpServerNames ? { trustedMcpServerNames: options.trustedMcpServerNames } : {}),
       ...(options.trustedMcpServerName ? { trustedMcpServerName: options.trustedMcpServerName } : {}),
     });
     return new CodexHostController(adapter);

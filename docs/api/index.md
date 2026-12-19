@@ -52,6 +52,10 @@ Providers are `codex`, `claude`, `cursor`, and `antigravity`. `options.client.na
 
 The optional `agentId` identifies the host session’s agent and `turnId` identifies the call’s own turn. On replay, use the IDs of the message being presented. Older calls can lack a turn ID. These fields are available to the callback only and do not change stored messages or events.
 
+`mcpServers(context, content?: readonly PromptPart[])` returns the complete catalog for each ordinary prompt. Setup and history loads can call it without content. `trustedMcpServerNames?: readonly string[]` adds exact, app-owned names to `trustedMcpServerName`. Each trusted server can run tools without prompting. Reserve those names for endpoints the app controls.
+
+`HarnessMcpEndpoint` and `HarnessMcpServer` accept `alwaysLoad?: boolean` for conversation, scoped, and text generation servers. Set it to `true` to request upfront tool definitions. Omit it or use `false` to keep native defaults. `getCapabilities(session).mcpAlwaysLoad` reports whether the adapter forwards the hint. Callers can pass it regardless of that flag.
+
 Antigravity uses `presentToolCall` when its updates identify the MCP server and tool. The hook receives the reported tool arguments when available.
 
 Antigravity omits native `read_file` calls whose initial absolute `Path` matches `<home>/antigravity-cli/mcp/<registered-server>/<tool>.json` from transcript parts and tool activity. This includes explicit reads of those same schema files. Failed reads remain visible. Replays use the servers registered for that load, so history opened without registrations retains the reads.

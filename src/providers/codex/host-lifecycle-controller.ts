@@ -1,14 +1,16 @@
+import { isDeepStrictEqual } from 'node:util';
 import { notifyListeners } from '@korus-dev/codex-sdk';
 import { readTurnItems } from './host-conversations-controller';
 import type { CodexOriginalHistoryImages } from './codex-original-history-images';
 import type { CodexAppServerClient, v2 } from '@korus-dev/codex-sdk';
-import type { CodexConversationHistory, EventOrigin, CreateCodexConversationOptions } from '../../core/codex-host';
+import type { CodexConversationHistory, EventOrigin, CreateCodexConversationOptions, SendMessageOptions } from '../../core/codex-host';
 import type { CodexConversationSummary, CodexEvent, CodexSnapshot } from '../../core/codex-conversation-types';
 import {
   codexTurnToConversationMessages,
   preserveHistoricalMessagePresentation,
 } from './codex-conversation-history';
 import type {
+  CodexThreadStartExtension,
   CodexConversationHostOptions,
   CodexConversationLoadOptions,
   CodexHostOptions,
@@ -72,7 +74,7 @@ export interface CodexHostLifecycleDependencies {
 
 export class CodexHostLifecycleController {
   private readonly hydrationPromises = new Map<string, Promise<void>>();
-  private readonly hostOptionsByThread = new Map<string, CodexConversationLoadOptions>();
+  private readonly hostOptionsByThread = new Map<string, CodexConversationLoadOptions & { extension?: CodexThreadStartExtension }>();
 
   constructor(
     private readonly client: CodexAppServerClient,
@@ -109,7 +111,7 @@ export class CodexHostLifecycleController {
 
   async create(
     options: CreateCodexConversationOptions = {},
-    hostOptions: CodexConversationHostOptions = {},
+    { initialContent, ...hostOptions }: CodexConversationHostOptions = {},
   ): Promise<CodexSnapshot> {
     await this.host.ensureConnected();
     options = { ...this.options.conversationDefaults, ...options };
@@ -150,6 +152,7 @@ export class CodexHostLifecycleController {
       : normalizeMcpServers(hostOptions.mcpServers);
     const extension = await this.extensions.conversationExtension({
       operation: 'start',
+      ...(initialContent ? { initialContent } : {}),
       conversationId: null,
       cwd,
       createOptions: options,
@@ -200,6 +203,7 @@ export class CodexHostLifecycleController {
     this.hostOptionsByThread.set(response.thread.id, {
       ...(cwd ? { cwd } : {}),
       ...hostOptions,
+      ...(extension.promptMcp ? { extension } : {}),
       mcpServers,
     });
     const summary = threadToSummary(response.thread);
@@ -212,6 +216,31 @@ export class CodexHostLifecycleController {
     this.host.emitSelected(response.thread.id);
     this.emitConversationState(response.thread.id);
     return this.host.getSnapshot();
+  }
+
+  /** An idle Codex thread accepts replacement config only after the last subscriber detaches. */
+  async preparePrompt(threadId: string, content: SendMessageOptions['content']) {
+    const options = this.hostOptionsByThread.get(threadId);
+    const extension = options?.extension;
+    const catalog = extension?.promptMcp;
+    if (!catalog) return;
+    const next = catalog.resolve(content);
+    if (!catalog.needsResume && isDeepStrictEqual(catalog.current, next)) return;
+    const config = { ...extension.config };
+    for (const key of Object.keys(catalog.current)) delete config[key];
+    Object.assign(config, next);
+    // If resume fails, even a retry with the previous catalog must restore the subscription.
+    catalog.needsResume = true;
+    await this.client.request('thread/unsubscribe', { threadId });
+    const response = await this.client.request('thread/resume', {
+      threadId, excludeTurns: true, cwd: options?.cwd,
+      baseInstructions: extension.baseInstructions, developerInstructions: extension.developerInstructions,
+      config: config as v2.ThreadResumeParams['config'],
+    });
+    if (response.thread.id !== threadId) throw new Error('Codex resumed the wrong thread while changing MCP servers.');
+    extension.config = config;
+    catalog.current = next;
+    catalog.needsResume = false;
   }
 
   async select(conversationId: string): Promise<CodexSnapshot> {
@@ -323,7 +352,7 @@ export class CodexHostLifecycleController {
       timingPrevious = now;
     };
     markTiming('resume.begin');
-    const hostOptions = {
+    const hostOptions: CodexConversationLoadOptions & { extension?: CodexThreadStartExtension } = {
       ...requestedHostOptions,
       mcpServers: requestedHostOptions.mcpServers === undefined
         ? this.extensions.defaultMcpServers
@@ -370,6 +399,8 @@ export class CodexHostLifecycleController {
       if (response.thread.id !== conversationId) {
         throw new Error(`Codex thread/resume returned '${response.thread.id}' for requested thread '${conversationId}'`);
       }
+      // A stale load cannot reinstall its catalog after a replacement or account change.
+      hostOptions.extension = extension.promptMcp ? extension : undefined;
       const initialPage = response.initialTurnsPage ?? await this.client.request('thread/turns/list', {
         threadId: response.thread.id,
         cursor: null,

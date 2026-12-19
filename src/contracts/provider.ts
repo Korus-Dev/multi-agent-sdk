@@ -140,6 +140,8 @@ export type ProviderCapabilities = {
   mcpRequiredServers?: boolean;
   /** MCP servers can be marked `approval: 'auto'`, so their tools run without a permission request. */
   mcpAutoApproval?: boolean;
+  /** The adapter can request upfront MCP tool definitions. Native policy has the final say. */
+  mcpAlwaysLoad?: boolean;
   attachments: boolean;
   models: boolean;
   /** The harness's own slash commands, which it handles when a prompt starts with one. */

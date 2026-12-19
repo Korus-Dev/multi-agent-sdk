@@ -6,7 +6,7 @@ import { mcpToolIdentity } from './mcp-tool';
 
 type Option = { optionId: string; name: string; kind: string };
 
-export function permissionRequest(params: Record<string, unknown>, trustedMcpServer?: string, registeredServers: readonly string[] = []) {
+export function permissionRequest(params: Record<string, unknown>, trusted: readonly string[] = [], registeredServers: readonly string[] = []) {
   const call = params.toolCall;
   if (!record(call) || typeof call.toolCallId !== 'string' || !Array.isArray(params.options)) throw new Error('Invalid native permission request.');
   const options = params.options.filter((value): value is Option => record(value)
@@ -15,8 +15,8 @@ export function permissionRequest(params: Record<string, unknown>, trustedMcpSer
   const id = randomUUID();
   const question = call.toolCallId.startsWith('interaction_');
   const legacyMcp = record(call._meta) && call._meta.is_mcp_tool_call === true;
-  const allow = trustedMcpServer && !question && (!legacyMcp || call.kind === 'other') &&
-    mcpToolIdentity(call, registeredServers)?.server === trustedMcpServer
+  const allow = trusted.length && !question && (!legacyMcp || call.kind === 'other') &&
+    trusted.includes(mcpToolIdentity(call, registeredServers)?.server ?? '')
     ? options.find(option => option.kind === 'allow_once') : undefined;
   const title = typeof call.title === 'string' ? call.title : 'Antigravity permission';
   // A confirmation carries the id of its tool call, which is also the id of the tool part in the transcript.

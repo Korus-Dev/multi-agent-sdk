@@ -4,11 +4,11 @@ import type { ProviderHistoryLoadResult, HarnessPromptScope } from '../../driver
 import { promptContentDispatchText, type PromptPart } from '../../core/prompt-content';
 import type { ClaudeToolPartOptions } from './claude-tool-part-adapter';
 export type ClaudeHistoryLoadResult = ProviderHistoryLoadResult<Extract<ProviderEvent, { type: 'claude.conversationEventReceived' }> & { seq: number; occurredAt: string }>;
-export type ClaudePromptConfiguration = { cwd?: string; title?: string; appendSystemPrompt?: string; mcpServerUrl?: string | null; mcpServerName?: string; hostedMcpServerUrls?: Record<string, string>; allowedTools?: string[]; enabledMcpTools?: Record<string, readonly string[]>; formatPrompt?: (prompt: string, content: readonly PromptPart[] | undefined) => string };
+export type ClaudePromptConfiguration = { cwd?: string; title?: string; appendSystemPrompt?: string; mcpServerUrl?: string | null; mcpServerName?: string; hostedMcpServerUrls?: Record<string, string>; alwaysLoadMcpServers?: readonly string[]; allowedTools?: string[]; enabledMcpTools?: Record<string, readonly string[]>; formatPrompt?: (prompt: string, content: readonly PromptPart[] | undefined) => string };
 export type ClaudeHostOptions<Context extends Agent = Agent> = {
   homeDir?: string;
   contextForConversation?: (ref: Extract<ProviderConversationRef, { provider: 'claude' }>, agentId: string) => Context;
-  configurePrompt?: (context: Context) => ClaudePromptConfiguration;
+  configurePrompt?: (context: Context, content?: readonly PromptPart[]) => ClaudePromptConfiguration;
   authentication?: { check: typeof getLocalClaudeAuthentication; logout: typeof logoutLocalClaude };
   readAccountUsage?: typeof getClaudeAccountUsage;
   toolOptions?: ClaudeToolPartOptions;
@@ -18,6 +18,7 @@ function scopedConfiguration(scope: HarnessPromptScope): ClaudeScopedTurnConfigu
   validateMcpPolicy(scope.mcpServers ?? [], 'claude', claudeHarnessCapabilities);
   const [primary, ...hosted] = scope.mcpServers ?? [];
   return { mcpServerUrl: primary?.url ?? null, mcpServerName: primary?.name,
+    alwaysLoadMcpServers: (scope.mcpServers ?? []).filter(server => server.alwaysLoad === true).map(server => server.name),
     hostedMcpServerUrls: Object.fromEntries(hosted.map(server => [server.name, server.url])),
     enabledMcpTools: Object.fromEntries((scope.mcpServers ?? []).filter(server => server.enabledTools !== undefined).map(server => [server.name, server.enabledTools!])),
     allowedTools: scope.allowedTools ?? (scope.mcpServers ?? []).filter(server => server.approval === 'auto').flatMap(server => (server.enabledTools ?? ['*']).map(tool => `mcp__${server.name}__${tool}`)),
@@ -160,7 +161,7 @@ type UnsequencedClaudeConversationEvent<Event extends ClaudeConversationEvent = 
 export type ClaudeHistoryLoader<Context extends Agent = Agent> = (agent: Context, options?: import('./transcript-history-adapter').ClaudeTranscriptHistoryOptions) => Promise<ClaudeTranscriptHistory | null>;
 
 
-type ClaudeScopedTurnConfiguration = { mcpServerUrl?: string | null; mcpServerName?: string; hostedMcpServerUrls?: Record<string, string>; allowedTools: string[]; enabledMcpTools?: Record<string, readonly string[]>; appendSystemPrompt?: string };
+type ClaudeScopedTurnConfiguration = { mcpServerUrl?: string | null; mcpServerName?: string; hostedMcpServerUrls?: Record<string, string>; alwaysLoadMcpServers?: readonly string[]; allowedTools: string[]; enabledMcpTools?: Record<string, readonly string[]>; appendSystemPrompt?: string };
 
 export class ClaudeHost<Context extends Agent = Agent> implements ProviderDriver<Context, ProviderEvent, Extract<ProviderEvent, { type: 'claude.conversationEventReceived' }>> {
   async authenticate(request: import('../../contracts/authentication').ProviderAuthenticationAction): Promise<import('../../contracts/authentication').ProviderAuthentication> {
@@ -425,7 +426,7 @@ export class ClaudeHost<Context extends Agent = Agent> implements ProviderDriver
     let activeTurn: ActiveClaudeTurn | null = null;
     const messageId = options.content === undefined ? undefined : randomUUID();
     const started = new Promise<ProviderSendResult>((resolve, reject) => {
-      const defaults = claudeTurnParams(agent, prompt, options, existingSessionId, this.driverOptions.configurePrompt?.(agent));
+      const defaults = claudeTurnParams(agent, prompt, options, existingSessionId, this.driverOptions.configurePrompt?.(agent, scope ? undefined : options.content));
       const turnParams: ClaudeTurnParams = scope
         ? { ...defaults, ...scope, ...(scope.appendSystemPrompt === undefined ? { appendSystemPrompt: defaults.appendSystemPrompt } : {}) }
         : defaults;
@@ -2062,6 +2063,7 @@ function claudeTurnParams(
     appendSystemPrompt: configuration.appendSystemPrompt,
     mcpServerUrl,
     mcpServerName: configuration.mcpServerName,
+    alwaysLoadMcpServers: configuration.alwaysLoadMcpServers,
     hostedMcpServerUrls: configuration.hostedMcpServerUrls ?? {},
     allowedTools: configuration.allowedTools ?? [],
     enabledMcpTools: configuration.enabledMcpTools,

@@ -42,12 +42,39 @@ const harness = createHarness('codex', {
     name: 'ledger',
     url: 'http://127.0.0.1:9000/mcp',
     enabledTools: ['read_balance'],
+    alwaysLoad: true,
     approval: 'inherit',
   }],
 });
 ```
 
+Use `alwaysLoad: true` for a small server whose tools the model needs immediately. Upfront definitions consume context. Leave the option unset or set it to `false` for other servers to keep their native loading behavior.
+
+Codex requests direct tool exposure by omitting the selected server from tool search and Code Mode. Claude Code receives its native `alwaysLoad` option, which can delay the first turn while the server connects. Native policy can override either preference. Cursor and Antigravity ignore the hint. There is no need to check `mcpAlwaysLoad` before passing it.
+
 Tool availability and approval policy are separate. Omitted `approval`, or `inherit`, uses native policy. Endpoint `auto` explicitly trusts the selected tools and is supported by Codex and Claude. Antigravity and Cursor automatically answer each identified call to the host's registered `trustedMcpServerName`. Reserve this name for the host's server. Antigravity also recognizes direct ACP MCP calls when their name matches only that session registration. Each approval applies to the current call. Unidentified calls keep the native approval prompt. `required: true` enforces startup connection on Codex. Unsupported policy requests reject. `required: false` remains optional and is a no-op on providers without startup enforcement.
+
+### Select tools for one prompt
+
+Use two named endpoints with disjoint tool lists when only part of a catalog should load up front. The server should advertise just its own partition in `tools/list`. In particular, Claude Code checks `enabledTools` when a tool is called and can still see the server's advertised tools.
+
+```ts
+const options: HarnessOptions = {
+  client: { name: 'my-app' },
+  trustedMcpServerName: 'app',
+  trustedMcpServerNames: ['app_direct'],
+  mcpServers: (_context, content) => {
+    const ledger = content?.some(part => part.type === 'mention' && part.kind === 'custom' && part.id === 'ledger');
+    const partition = ledger ? 'ledger' : 'base';
+    return [
+      { name: 'app_direct', url: `http://localhost:9000/${partition}/direct`, alwaysLoad: true },
+      { name: 'app', url: `http://localhost:9000/${partition}/other` },
+    ];
+  },
+};
+```
+
+Return stable URLs for identical catalogs. Changing the list behind an unchanged URL alone may leave the harness using its cached definitions. A changed catalog can require reconnecting to the same conversation. Codex can ignore overrides when another client remains subscribed. Never use tool loading preferences for access control.
 
 ## Scoped work and generation
 

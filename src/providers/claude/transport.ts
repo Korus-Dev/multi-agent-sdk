@@ -19,6 +19,7 @@ export type ClaudeTurnParams = {
   appendSystemPrompt?: string | null;
   mcpServerUrl?: string | null;
   mcpServerName?: string;
+  alwaysLoadMcpServers?: readonly string[];
   hostedMcpServerUrls?: Readonly<Record<string, string>>;
   allowedTools?: string[];
   enabledMcpTools?: Readonly<Record<string, readonly string[]>>;

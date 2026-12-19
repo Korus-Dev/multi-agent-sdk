@@ -10,11 +10,11 @@ export type AntigravityHostOptions<Context extends ProviderContext = ProviderCon
   home?: () => string;
   resolveRuntime?: typeof resolveAcpRuntime;
   runtimeOptions?: () => Partial<Parameters<typeof AcpRuntime.open>[0]>;
-  client?: { name: string; title?: string; version?: string; temporaryDirectory?: string; metadataDirectory?: string; trustedMcpServerName?: string };
+  client?: { name: string; title?: string; version?: string; temporaryDirectory?: string; metadataDirectory?: string; trustedMcpServerName?: string; trustedMcpServerNames?: readonly string[] };
   instructions?: (context: Context, options: { planMode: boolean }) => string | undefined;
   formatPrompt?: (prompt: string, content: readonly PromptPart[] | undefined) => string;
   presentToolCall?: HarnessOptions['presentToolCall'];
-  mcpServers?: (context: Context) => unknown[];
+  mcpServers?: (context: Context, content?: readonly PromptPart[]) => unknown[];
 };
 const sameScope = (left?: HarnessPromptScope, right?: HarnessPromptScope) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -163,7 +163,7 @@ export class AntigravityHost<Context extends ProviderContext = ProviderContext> 
     const content = options?.content === undefined ? undefined : normalizePromptContent(options.content);
     const attachments = await acpAttachments(options?.attachments ?? []);
     admissionGuard?.();
-    const session = await this.ensure(agent, scope);
+    const session = await this.ensure(agent, scope, scope ? undefined : this.options.mcpServers?.(agent, options?.content));
     admissionGuard?.();
     // Saved settings apply once to each opened conversation; while it stays open, only an explicit change is sent.
     const saved = !this.settled.has(session) && agent.providerDefaults?.kind === this.provider ? agent.providerDefaults : undefined;
@@ -405,10 +405,12 @@ export class AntigravityHost<Context extends ProviderContext = ProviderContext> 
     await Promise.allSettled(this.opening.values());
   }
 
-  private async ensure(agent: Context, scope?: HarnessPromptScope): Promise<AcpSession> {
+  private async ensure(agent: Context, scope?: HarnessPromptScope, servers?: unknown[]): Promise<AcpSession> {
     if (this.closed) throw new Error('Antigravity host is closed.');
     if (this.resuming.has(agent.id)) throw new Error('Antigravity history is still loading.');
-    if (!sameScope(this.executionScopes.get(agent.id), scope)) {
+    const previous = this.sessions.get(agent.id);
+    const changingCatalog = !!previous && !previous.isClosed && !!servers && !previous.hasMcpServers(servers);
+    if (changingCatalog || !sameScope(this.executionScopes.get(agent.id), scope)) {
       if (this.sessions.get(agent.id)?.snapshot.busy || this.opening.has(agent.id)) throw new Error('Antigravity collaboration scope cannot change during a turn.');
       await this.releaseConversation(agent.id);
     }
@@ -417,9 +419,9 @@ export class AntigravityHost<Context extends ProviderContext = ProviderContext> 
     const pending = this.opening.get(agent.id);
     if (pending) return pending;
     const generation = this.generations.get(agent.id) ?? 0;
-    const sessionId = agent.providerSession?.kind === this.provider ? agent.providerSession.conversationId : current?.sessionId;
+    const sessionId = agent.providerSession?.kind === this.provider ? agent.providerSession.conversationId : changingCatalog ? previous?.sessionId : current?.sessionId;
     if (scope) this.executionScopes.set(agent.id, scope);
-    const work = this.open(agent, sessionId, scope).then(async session => {
+    const work = this.open(agent, sessionId, scope, servers).then(async session => {
       if (this.closed || generation !== (this.generations.get(agent.id) ?? 0)) { await session.close(); throw new Error('Antigravity session was released during startup.'); }
       this.sessions.set(agent.id, session);
       this.publishSnapshot(agent.id, session);
@@ -429,10 +431,10 @@ export class AntigravityHost<Context extends ProviderContext = ProviderContext> 
     return work;
   }
 
-  private async open(agent: Context, sessionId?: string, scope?: HarnessPromptScope): Promise<AcpSession> {
+  private async open(agent: Context, sessionId?: string, scope?: HarnessPromptScope, servers?: unknown[]): Promise<AcpSession> {
     const cwd = this.workingDirectory(agent);
     if (!agent.folder) await mkdir(cwd, { recursive: true, mode: 0o700 });
-    const mcpServers = scope ? (scope.mcpServers ?? []).map(server => sessionMcpServer(server.url, server.name, server.enabledTools ? [...server.enabledTools] : undefined)) : this.options.mcpServers?.(agent) ?? [];
+    const mcpServers = scope ? (scope.mcpServers ?? []).map(server => sessionMcpServer(server.url, server.name, server.enabledTools ? [...server.enabledTools] : undefined)) : servers ?? this.options.mcpServers?.(agent) ?? [];
     return this.openSession({ agentId: agent.id, cwd, sessionId, mcpServers, ephemeral: Boolean(scope),
       changed: event => this.conversationEvent(event), usage: event => this.observeUsage(event),
       subagentOperationChanged: operation => {

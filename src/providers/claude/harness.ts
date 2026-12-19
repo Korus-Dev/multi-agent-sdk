@@ -65,17 +65,18 @@ export class ClaudeHarness extends SessionHarness<'claude'> {
     const driver = new ClaudeHost(options.claude?.transport ?? new ClaudeAgentSdkTransport({ ...options.claude?.transportOptions, client: { ...options.claude?.transportOptions?.client, ...options.client } }), undefined, {
       contextForConversation: (ref, id) => ({ id, name: id, folder: ref.folder, provider: 'claude', providerSession: { kind: 'claude', conversationId: ref.conversationId, transport: 'stdio' } }) as Context,
       ...options.claude?.host,
-      configurePrompt: context => {
-        const defaults = options.claude?.host?.configurePrompt?.(context) ?? {};
-        const servers = mcpEndpoints(options, 'claude', claudeHarnessCapabilities, context);
+      configurePrompt: (context, content) => {
+        const defaults = options.claude?.host?.configurePrompt?.(context, content) ?? {};
+        const servers = mcpEndpoints(options, 'claude', claudeHarnessCapabilities, context, content);
         const [primary, ...hosted] = servers;
         return { title: context.name ?? context.id, ...defaults,
           ...(options.instructions ? { appendSystemPrompt: options.instructions(context) } : {}),
           ...(options.formatPrompt ? { formatPrompt: options.formatPrompt } : {}),
           ...(options.mcpServers ? { mcpServerUrl: primary?.url ?? null, mcpServerName: primary?.name,
+            alwaysLoadMcpServers: servers.filter(server => server.alwaysLoad === true).map(server => server.name),
             hostedMcpServerUrls: Object.fromEntries(hosted.map(server => [server.name, server.url])),
             enabledMcpTools: Object.fromEntries(servers.filter(server => server.enabledTools !== undefined).map(server => [server.name, [...server.enabledTools!]])),
-            allowedTools: servers.filter(server => server.approval === 'auto' || server.name === options.trustedMcpServerName).flatMap(server => (server.enabledTools ?? ['*']).map(tool => `mcp__${server.name}__${tool}`)),
+            allowedTools: servers.filter(server => server.approval === 'auto' || server.name === options.trustedMcpServerName || options.trustedMcpServerNames?.includes(server.name)).flatMap(server => (server.enabledTools ?? ['*']).map(tool => `mcp__${server.name}__${tool}`)),
           } : {}),
         };
       },

@@ -12,9 +12,10 @@ export type CursorHostOptions<Context extends ProviderContext = ProviderContext>
   stateDirectory?: () => string;
   steeringFallbackEnabled?: () => boolean;
   trustedMcpServerName?: string;
+  trustedMcpServerNames?: readonly string[];
   instructions?: (context: Context) => string | undefined;
   formatPrompt?: (prompt: string, content: readonly PromptPart[] | undefined) => string;
-  mcpServers?: (context: Context) => unknown[];
+  mcpServers?: (context: Context, content?: readonly PromptPart[]) => unknown[];
 };
 const sameScope = (left?: HarnessPromptScope, right?: HarnessPromptScope) => JSON.stringify(left) === JSON.stringify(right);
 import { requestFromClientRequest, type AgentRequestResponse } from '../../conversations/agent-request';
@@ -134,7 +135,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
       admissionGuard?.();
       const attachments = await cursorAttachments(options?.attachments ?? []);
       admissionGuard?.();
-      const session = await this.ensure(agent, scope);
+      const session = await this.ensure(agent, scope, scope ? undefined : this.options.mcpServers?.(agent, options?.content));
       admissionGuard?.();
       // Saved settings apply once to each opened conversation; while it stays open, only an explicit change is sent.
       const saved = this.settled.has(session) ? { provider: this.provider, model: null, reasoningEffort: null, serviceTier: null } : executionSelectionForAgent(agent);
@@ -300,7 +301,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
     const done = (async () => {
       const auth = await this.authenticate({ action: 'check' });
       if (!auth.connected) throw new Error('Cursor is disconnected.');
-      const next = await CursorSession.open({ ...this.sessionOptions, permissionMode: this.permissionMode(agent), agentId: agent.id, cwd: this.workingDirectory(agent), runtime: this.runtime, mcpServers: this.mcpServers(agent), appMcpServerName: this.options.trustedMcpServerName, sessionId, signal: abort.signal, changed: event => this.conversationEvent(event), usage: sample => this.observeTokens(agent.id, sample), disconnected: error => this.disconnected(error) });
+      const next = await CursorSession.open({ ...this.sessionOptions, permissionMode: this.permissionMode(agent), agentId: agent.id, cwd: this.workingDirectory(agent), runtime: this.runtime, mcpServers: this.mcpServers(agent), appMcpServerName: this.options.trustedMcpServerName, appMcpServerNames: this.options.trustedMcpServerNames, sessionId, signal: abort.signal, changed: event => this.conversationEvent(event), usage: sample => this.observeTokens(agent.id, sample), disconnected: error => this.disconnected(error) });
       if (this.closed || abort.signal.aborted || generation !== (this.generations.get(agent.id) ?? 0)) { await next.close(); throw new Error('Cursor history operation was released.'); }
       const previous = this.sessions.get(agent.id); await previous?.close();
       if (this.closed || abort.signal.aborted || generation !== (this.generations.get(agent.id) ?? 0)) { await next.close(); throw new Error('Cursor history operation was released.'); }
@@ -369,9 +370,10 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
     this.listeners.clear();
     this.usageListeners.clear();
   }
-  private async ensure(agent: Context, scope?: HarnessPromptScope): Promise<CursorSession> {
+  private async ensure(agent: Context, scope?: HarnessPromptScope, servers?: unknown[]): Promise<CursorSession> {
     if (this.closed) throw new Error('Cursor host is closed.');
     let current = this.sessions.get(agent.id);
+    const changingCatalog = !!current && !current.isClosed && !!servers && !current.hasMcpServers(servers);
     if (current?.isClosed && !agent.providerSession && current.snapshot.turns.length === 0) {
       await this.releaseConversation(agent.id);
       current = this.sessions.get(agent.id);
@@ -384,9 +386,9 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
       }
       if (agent.providerSession && (agent.providerSession.kind !== this.provider || agent.providerSession.conversationId !== current.sessionId)) throw new Error('Cursor conversation identity mismatch.');
       if (agent.folder && path.resolve(agent.folder) !== path.resolve(current.cwd)) throw new Error('Cursor conversation belongs to another workspace.');
-      if (!current.isClosed && sameScope(this.executionScopes.get(agent.id), scope)) return current;
+      if (!changingCatalog && !current.isClosed && sameScope(this.executionScopes.get(agent.id), scope)) return current;
     }
-    if (!sameScope(this.executionScopes.get(agent.id), scope) && (this.sessions.has(agent.id) || this.opening.has(agent.id))) {
+    if ((changingCatalog || !sameScope(this.executionScopes.get(agent.id), scope)) && (this.sessions.has(agent.id) || this.opening.has(agent.id))) {
       if (this.sessions.get(agent.id)?.snapshot.busy || this.opening.has(agent.id)) throw new Error('Cursor collaboration scope cannot change during a turn.');
       await this.releaseConversation(agent.id);
     }
@@ -399,7 +401,7 @@ export class CursorHost<Context extends ProviderContext = ProviderContext> imple
       if (!auth.connected) throw new Error(auth.state.error ?? 'Cursor is disconnected. Sign in in Settings.');
       const cwd = this.workingDirectory(agent);
       if (!agent.folder) await mkdir(cwd, { recursive: true, mode: 0o700 });
-      const session = await CursorSession.open({ ...this.sessionOptions, agentId: agent.id, cwd, permissionMode: this.permissionMode(agent), runtime: this.runtime, mcpServers: this.mcpServers(agent, scope), appMcpServerName: this.options.trustedMcpServerName, sessionId: agent.providerSession?.kind === this.provider ? agent.providerSession.conversationId : undefined, signal: abort.signal,
+      const session = await CursorSession.open({ ...this.sessionOptions, agentId: agent.id, cwd, permissionMode: this.permissionMode(agent), runtime: this.runtime, mcpServers: servers ?? this.mcpServers(agent, scope), appMcpServerName: this.options.trustedMcpServerName, appMcpServerNames: this.options.trustedMcpServerNames, sessionId: agent.providerSession?.kind === this.provider ? agent.providerSession.conversationId : changingCatalog ? current?.sessionId : undefined, signal: abort.signal,
         changed: event => this.conversationEvent(event), usage: sample => this.observeTokens(agent.id, sample), disconnected: error => this.disconnected(error),
       });
       if (this.closed || abort.signal.aborted || generation !== (this.generations.get(agent.id) ?? 0)) { await session.close(); throw new Error('Cursor session was released during startup.'); }

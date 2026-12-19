@@ -58,9 +58,11 @@ export class CodexHostExtensionsController {
     const config: Record<string, JsonValue> = mcpServerConfig(mcpServers);
     const developerInstructions: string[] = [];
     let baseInstructions: string | undefined;
+    let promptMcp: CodexThreadStartExtension['promptMcp'];
     for (const extension of this.extensions) {
       if (!extension.configureConversation) continue;
       const contribution = await extension.configureConversation(context);
+      if (contribution.promptMcp) promptMcp = contribution.promptMcp;
       if (contribution.config) {
         assertNoMcpConfigCollision(contribution.config, mcpServers);
         Object.assign(config, contribution.config);
@@ -79,6 +81,7 @@ export class CodexHostExtensionsController {
       developerInstructions.push(createOptions.developerInstructions.trim());
     }
     return {
+      ...(promptMcp ? { promptMcp } : {}),
       ...(baseInstructions === undefined ? {} : { baseInstructions }),
       ...(Object.keys(config).length === 0 ? {} : { config }),
       ...(developerInstructions.length === 0

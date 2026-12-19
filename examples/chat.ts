@@ -4,7 +4,11 @@ const [provider = 'codex', ...words] = process.argv.slice(2);
 if (!['codex', 'claude', 'cursor', 'antigravity'].includes(provider)) {
   throw new Error('Choose codex, claude, cursor, or antigravity.');
 }
-const harness = createHarness(provider as HarnessProvider, { client: { name: 'sdk-example' } });
+const url = process.env.EXAMPLE_MCP_URL;
+const harness = createHarness(provider as HarnessProvider, {
+  client: { name: 'sdk-example' },
+  ...(url ? { mcpServers: () => [{ name: 'example', url, alwaysLoad: true }] } : {}),
+});
 const session = harness.open({ id: 'chat', folder: process.cwd() });
 const run = harness.run(session, words.join(' ') || 'Describe this project in one paragraph.');
 const stop = () => { void run.interrupt().catch(() => {}); };

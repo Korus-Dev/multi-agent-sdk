@@ -93,6 +93,10 @@ An explicit `client.entrypoint` takes precedence over an outer process's entrypo
 
 ## MCP availability and trust
 
+The host resolves the ordinary MCP catalog from the current prompt, including on resumed sessions. A queued prompt uses its own content when dispatched. Steering keeps the running turn's catalog. Scoped and generation requests supply their own catalogs. Keep the resolver deterministic and provide the baseline catalog when no relevant mention is present.
+
+`alwaysLoad: true` is a best-effort loading preference. Unsupported harnesses ignore it. It grants no permissions and leaves tool availability and startup requirements unchanged. Native policies may override the preference.
+
 `enabledTools` controls availability independently of approval. Endpoint/server `approval` is omitted or `inherit` by default; that never grants automatic trust. `approval: 'auto'` explicitly opts into automatic approval on Codex or Claude. Cursor and Antigravity reject that unsupported policy. `required: true` is supported by Codex and rejected by Claude/ACP; unspecified requiredness is left to the native runtime. Invalid policy values reject before execution.
 
 These rules apply to ordinary factory sessions, scoped work and utility generation. Claude checks `enabledMcpTools` before permission or explicit trust checks; an empty list disables the server's tools. Native `allowedTools` remains an explicit trust escape hatch and cannot override an availability restriction. Utilities without an interactive permission route deny inherited MCP calls instead of implicitly trusting them. Applications that intentionally trust a Claude utility server must opt into `approval: 'auto'`. ACP utilities retain native permission behavior and never manufacture an automatic grant.

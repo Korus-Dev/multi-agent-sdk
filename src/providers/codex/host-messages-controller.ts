@@ -36,6 +36,7 @@ import { turnSettings } from './host-settings';
 import type { ThreadRuntimePatch, ThreadRuntimeState } from './host-runtime';
 
 export type CodexHostMessagesDependencies = {
+  preparePrompt?: (threadId: string, content: SendMessageOptions['content']) => Promise<void>;
   isAppPlugin?: (pluginId: string) => boolean;
   clearGoalForThread(threadId: string): Promise<void>;
   compactForThread(threadId: string): Promise<void>;
@@ -265,6 +266,7 @@ export class CodexHostMessagesController {
     this.host.emitConversationActivity(threadId, 'action');
 
     try {
+      await this.host.preparePrompt?.(threadId, content);
       const response = await this.client.request('turn/start', {
         threadId,
         clientUserMessageId: messageId,

@@ -27,6 +27,8 @@ npm run build
 node --experimental-strip-types examples/chat.ts codex 'Explain this project'
 ```
 
+Optionally set `EXAMPLE_MCP_URL` to an HTTP MCP endpoint to request its tools up front on supported harnesses.
+
 The example fails explicitly if a tool approval or question requires an interactive host. In a UI, render `SessionState.requests` and route decisions through `respondToRequest`; see [tools and permissions](tools.md).
 
 Always close harnesses during application shutdown. Use `release(session)` to detach a local session without deleting its provider conversation. For concurrent auxiliary work, use the scoped execution interface rather than treating a scoped handle as a main session.

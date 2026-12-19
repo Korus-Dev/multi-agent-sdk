@@ -30,7 +30,9 @@ beforeEach(async () => {
   events = [];
   host = new CursorHost({
     stateDirectory: () => root, sessionOptions: { client: { name: 'fixture' } },
-    steeringFallbackEnabled: () => enabled, trustedMcpServerName: 'korus', mcpServers: () => servers,
+    steeringFallbackEnabled: () => enabled, trustedMcpServerName: 'korus', trustedMcpServerNames: ['selected'],
+    mcpServers: (_, content) => content?.some(part => part.type === 'mention' && part.id === 'tool')
+      ? [sessionMcpServer('http://localhost/selected', 'selected')] : servers,
   });
   host.onEvent(event => events.push(event));
 });
@@ -414,4 +416,21 @@ it('returns revision feedback to the native planner and emits a single review pe
   expect(plans()).toHaveLength(3);
   expect(plans()[2]?.markdown).toContain('# Translation');
   expect(plans()[2]?.requestId).toBeUndefined();
+});
+
+it('refreshes registered MCP servers only when a prompt changes the catalog', async () => {
+  agent.providerSession = (await host.sendPrompt(agent, 'hello')).providerSession;
+  await finished(1);
+  await put('mcp-permission.json', { input: { providerIdentifier: 'selected', toolName: 'lookup' } });
+  const content = [{ type: 'text' as const, text: 'mcp-permission\n' }, { type: 'mention' as const, kind: 'custom' as const, id: 'tool', value: 'tool', label: 'tool' }];
+  await host.sendPrompt(agent, 'mcp-permission', { content });
+  await finished(2);
+  await host.sendPrompt(agent, 'hello');
+  await finished(3);
+  await host.sendPrompt(agent, 'hello');
+  await finished(4);
+  expect(await permissionReplies()).toEqual(['native-mcp-once']);
+  const loads = (await wire()).filter(entry => entry.method === 'session/load');
+  expect(loads.map(entry => entry.params.mcpServers.map((server: { name: string }) => server.name))).toEqual([['selected'], []]);
+  expect(loads.every(entry => entry.params.sessionId === agent.providerSession!.conversationId)).toBe(true);
 });

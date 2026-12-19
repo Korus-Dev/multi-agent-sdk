@@ -42,7 +42,8 @@ export type HarnessOptions = {
   stateDirectory?: () => string;
   /** `planMode` is true when the provider needs the plan-only rule spelled out in its instructions. */
   instructions?: (context: HarnessContext, options: { planMode: boolean }) => string | undefined;
-  mcpServers?: (context: HarnessContext) => readonly HarnessMcpEndpoint[];
+  /** Resolve the complete catalog for this prompt. Setup and plain prompts may omit content. */
+  mcpServers?: (context: HarnessContext, content?: readonly PromptPart[]) => readonly HarnessMcpEndpoint[];
   formatPrompt?: (prompt: string, content: readonly PromptPart[] | undefined) => string;
   /**
    * Whether a plugin mention names a plugin the app provides itself, such as one it adds to its own suggestions. The
@@ -59,6 +60,8 @@ export type HarnessOptions = {
   presentToolCall?: (call: McpToolCall) => string | undefined;
   /** The app's own MCP server. Its tools run without a permission prompt. */
   trustedMcpServerName?: string;
+  /** Additional app-owned MCP servers with the same trust as the primary server. */
+  trustedMcpServerNames?: readonly string[];
   log?: HarnessLog;
   onDiagnostic?: (record: HarnessDiagnostic) => void;
   /** Rejects or rewrites the MCP servers a text generation may use. */
