@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 (2026-12-19)
 
 - Apps can choose MCP servers from structured prompt content on each turn and explicitly trust multiple app-owned servers.
 - Apps can request upfront MCP tool definitions per server with `alwaysLoad: true`. Codex and Claude Code support the hint. Cursor and Antigravity accept it without changing their behavior.
