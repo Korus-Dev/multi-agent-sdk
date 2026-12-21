@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.0 (2026-12-21)
 
 - Apps can load a local image preview in one call with `readConversationImage`. Chunked reads reuse the current Codex transcript projection across requests.
 
