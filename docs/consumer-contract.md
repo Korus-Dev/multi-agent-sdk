@@ -63,6 +63,8 @@ A `partial_answer` is a reply delivered while the turn continues. Preserve it al
 
 `disposeScopedSession` requires an idle scope and waits for both native disposal and native binding release before invalidating the handle. Failed disposal retains a retryable handle. If native deletion succeeded but release failed, retry finishes release without deleting again; operations that could revive deleted work are blocked. `release(parent)` requires all child scopes to be disposed or released first, and pending parent release rejects new or restored children. Serialized scopes retain their role and parent identity; restore the main parent first, then restore and hydrate the scope. Main conversation state is not replaced by scoped work. Native tool admission, permission checks and cancellation remain authoritative.
 
+A `conversation-image:<encoded-session-id>:<content-id>` reference belongs to its current agent and session. Verify the requesting client owns that session and the decoded session ID matches its current conversation. Resolve it through `readConversationImage` for a local preview or `readConversationContent` for bounded chunks. Discard stale results after a session change or release. Runtime paths and content IDs are temporary. Keep filesystem access and any durable media storage under host control.
+
 Each provider's existing replica owns transcript changes. The facade only dispatches to those replicas and projects snapshots. Duplicate/stale revisions are ignored; missing frames or replica failures emit `recovery.required`. Reload with `loadConversation` to obtain a fresh native snapshot. Provider hosts still own replay validation and session replacement. There is no universal transcript reducer.
 
 ### Grok Build and Cursor

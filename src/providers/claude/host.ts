@@ -695,10 +695,18 @@ export class ClaudeHost<Context extends Agent = Agent> implements ProviderDriver
     for (const event of state.subagentEvents ?? []) this.emit(event);
   }
 
-  async readConversationContent(agent: Context, input: import('../../contracts/conversation').ConversationContentInput): Promise<import('../../contracts/conversation').ConversationContentChunk> {
+  private contentWindow(agent: Context, sessionId: string) {
     const window = this.historyWindows.get(agent.id);
-    if (!window || input.sessionId !== claudeSessionId(agent)) throw new Error('Conversation content is no longer available.');
-    return window.read(input);
+    if (!window || sessionId !== claudeSessionId(agent)) throw new Error('Conversation content is no longer available.');
+    return window;
+  }
+
+  async readConversationImage(agent: Context, input: import('../../core/conversation-image').ConversationImageInput) {
+    return this.contentWindow(agent, input.sessionId).readImage(input);
+  }
+
+  async readConversationContent(agent: Context, input: import('../../contracts/conversation').ConversationContentInput) {
+    return this.contentWindow(agent, input.sessionId).read(input);
   }
 
   async listConversations(agent: Context): Promise<ConversationSummary[]> {

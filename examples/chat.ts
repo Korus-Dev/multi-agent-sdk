@@ -25,6 +25,13 @@ try {
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
     for (const part of message.parts) {
+      if (part.type === 'media' && process.env.EXAMPLE_IMAGE_PREVIEWS === '1' && harness.getCapabilities(session).conversationContent) {
+        const match = /^conversation-image:([^:]+):([a-f0-9]{64})$/.exec(part.media.url);
+        if (match && match[1] === encodeURIComponent(harness.getSessionData(session).data.conversationId)) {
+          const src = await harness.readConversationImage(session, { contentId: match[2]! });
+          console.log(`Image preview (${src.slice(5, src.indexOf(';'))}, ${src.length} bytes)`);
+        }
+      }
       if (part.type !== 'text') continue;
       const time = part.phase === 'partial_answer' && part.deliveredAt
         ? new Date(part.deliveredAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })

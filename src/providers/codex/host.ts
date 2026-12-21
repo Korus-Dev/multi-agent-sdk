@@ -139,6 +139,7 @@ export class CodexHost {
   private readonly turnActions: CodexHostTurnActionsController;
   private readonly messagesController: CodexHostMessagesController;
   private readonly lifecycle: CodexHostLifecycleController;
+  private readonly contentReaders = new WeakMap<ThreadRuntimeState, ConversationContentTransport>();
   private readonly originalImages?: CodexOriginalHistoryImages;
   private readonly originalUsage?: CodexOriginalHistoryUsage;
   private readonly usageRefreshes = new Map<string, { again: boolean }>();
@@ -737,19 +738,41 @@ export class CodexHost {
     });
   }
 
-  /** Main-process content reader. Every read is bound to the current runtime. */
+  private readConversationImage(conversationId: string, contentId: string) {
+    return this.readContent(conversationId, contentId,
+      (reader, messages) => reader.readImage(messages, contentId),
+      originals => originals.readImage(conversationId, contentId));
+  }
+
   async readConversationContent(conversationId: string, contentId: string, offset: number) {
-    if (!/^[a-f0-9]{64}$/.test(contentId) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid conversation content request.');
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid conversation content request.');
+    return this.readContent(conversationId, contentId,
+      (reader, messages) => reader.read(messages, contentId, offset),
+      originals => originals.read(conversationId, contentId, offset));
+  }
+
+  private async readContent<T>(
+    conversationId: string, contentId: string,
+    inline: (reader: ConversationContentTransport, messages: ThreadRuntimeState['messages']) => T,
+    original: (reader: CodexOriginalHistoryImages) => Promise<T>,
+  ) {
+    if (!/^[a-f0-9]{64}$/.test(contentId)) throw new Error('Invalid conversation content request.');
     const runtime = this.runtimeState.get(conversationId);
     if (!runtime?.hydrated || this.closed) throw new Error('Conversation content is no longer available.');
     const reference = `conversation-image:${encodeURIComponent(conversationId)}:${contentId}`;
     const owns = () => !this.closed && this.runtimeState.get(conversationId) === runtime && runtime.messages.some(m => m.parts.some(p => p.type === 'media' && p.media.url === reference));
     if (this.originalImages && owns()) {
-      const result = await this.originalImages.read(conversationId, contentId, offset);
+      const result = await original(this.originalImages);
       if (!owns()) throw new Error('Conversation content is no longer available.');
       return result;
     }
-    return new ConversationContentTransport(conversationId).read({ messages: runtime.messages }, contentId, offset);
+    // The transport caches projections by snapshot identity. Runtime patches replace the messages array.
+    let reader = this.contentReaders.get(runtime);
+    if (!reader) {
+      reader = new ConversationContentTransport(conversationId);
+      this.contentReaders.set(runtime, reader);
+    }
+    return inline(reader, runtime.messages);
   }
 
   async readConversationHistory(conversationId = this.state.activeConversationId ?? ''): Promise<CodexConversationHistory> {
@@ -893,6 +916,7 @@ export class CodexHost {
       onEvent: (listener) => this.onConversationEvent(id, listener),
       onStateChange: (listener) => this.onConversationStateChange(id, listener),
       readHistory: () => this.readConversationHistory(id),
+      readImage: contentId => this.readConversationImage(id, contentId),
       readContent: (contentId, offset) => this.readConversationContent(id, contentId, offset),
       readPromptHistory: () => this.readConversationPromptHistory(id),
       rename: (title) => this.conversationSettings.rename(id, title),

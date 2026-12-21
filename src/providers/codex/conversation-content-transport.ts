@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { imageSize } from 'image-size';
+import { conversationImageUrl } from '../../core/conversation-image';
 
-type Content = { text: string; byteLength: number; charOffset: number; byteOffset: number };
+type Content = { image?: true; text: string; byteLength: number; charOffset: number; byteOffset: number };
 type Projection = { value: unknown; contents: Map<string, Content> };
 /** Transport-only image and file-diff references. Reads require the caller's current authoritative
  * snapshot; the weak cache neither owns history nor keeps discarded snapshots alive. */
@@ -10,6 +11,12 @@ export class ConversationContentTransport {
   constructor(private readonly conversationId: string) {}
 
   project<T>(source: T): T { return this.projection(source).value as T; }
+
+  readImage(source: object, contentId: string): string {
+    const content = this.projection(source).contents.get(contentId);
+    if (!content?.image) throw new Error('Conversation image is no longer available.');
+    return conversationImageUrl(content.text);
+  }
 
   read(source: object, contentId: string, offset: number): { data: string; totalBytes: number; nextOffset: number | null } {
     const content = this.projection(source).contents.get(contentId);
@@ -32,7 +39,7 @@ export class ConversationContentTransport {
         let reference = references.get(value);
         if (!reference) {
           const id = contentHash(value);
-          contents.set(id, { text: value, byteLength: value.length, charOffset: 0, byteOffset: 0 });
+          contents.set(id, { image: true, text: value, byteLength: value.length, charOffset: 0, byteOffset: 0 });
           reference = `conversation-image:${encodeURIComponent(this.conversationId)}:${id}`;
           references.set(value, reference);
           dimensions.set(reference, imageDimensions(value));
@@ -45,7 +52,7 @@ export class ConversationContentTransport {
         && typeof change.diff === 'string' && change.diff.length > 0) {
         const byteLength = Buffer.byteLength(change.diff);
         const contentId = contentHash(change.diff);
-        contents.set(contentId, { text: change.diff, byteLength, charOffset: 0, byteOffset: 0 });
+        if (!contents.has(contentId)) contents.set(contentId, { text: change.diff, byteLength, charOffset: 0, byteOffset: 0 });
         return { ...value, diff: byteLength > 64 * 1024 ? '' : change.diff, diffContent: { sessionId: this.conversationId, contentId, byteLength, changeKind: change.kind!.type } };
       }
       let changed = false;

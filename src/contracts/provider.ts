@@ -130,7 +130,7 @@ export type ProviderCapabilities = {
   scopedExecution?: boolean;
   /** `continueInterruptedTurn` resumes a turn a restart or safety block interrupted. */
   turnContinuation?: boolean;
-  /** `readConversationContent` reads stored tool output and attachments by offset. */
+  /** Read scoped images with `readConversationImage` and content chunks with `readConversationContent`. */
   conversationContent?: boolean;
   /** `loadTurnHistory` loads one turn's full items. */
   turnHistory?: boolean;

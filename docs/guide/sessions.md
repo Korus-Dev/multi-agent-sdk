@@ -100,4 +100,17 @@ harness.updateDefaults(session, { model: 'my-model', reasoningEffort: 'high' });
 
 `release` detaches the binding. `archiveConversation` and `deleteConversation` are explicit native mutations and require the corresponding capabilities. `close` releases the provider runtime. Scoped sessions have their own continuation, cancellation, and disposal rules; see [tools and permissions](tools.md).
 
-`readConversationContent` reads scoped content IDs belonging to the session. Runtime paths and content URLs are not durable media identifiers. Hosts own retention and must not replace this boundary with arbitrary filesystem paths supplied by browser code.
+## Load image previews
+
+For a local preview, resolve a `conversation-image:` reference from the current message when it becomes visible. Check the owning session before passing the content ID. The result is ready to use as an image source.
+
+```ts
+if (harness.getCapabilities(session).conversationContent) {
+  const match = /^conversation-image:([^:]+):([a-f0-9]{64})$/.exec(part.media.url)
+  if (match && match[1] === encodeURIComponent(harness.getSessionData(session).data.conversationId)) {
+    const src = await harness.readConversationImage(session, { contentId: match[2]! })
+  }
+}
+```
+
+A preview can be up to 24 MiB including the data URL prefix. If the read fails, show an unavailable preview or refresh the transcript. On a connection with small message limits, use `readConversationContent` starting at offset zero. Decode each chunk's base64 data to bytes and follow `nextOffset` until it is null. For an image the concatenated bytes contain the complete data URL. Use the same chunk method for deferred messages and file diffs.

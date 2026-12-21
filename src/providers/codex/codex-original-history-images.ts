@@ -5,6 +5,7 @@ import type { FileHandle } from 'node:fs/promises';
 import type { CodexAppServerClient } from '@korus-dev/codex-sdk';
 import type { ConversationMessage, ConversationMessageMediaPart } from '../../core/codex-host';
 import { codexImageDataUrl } from './codex-conversation-history';
+import { conversationImageUrl } from '../../core/conversation-image';
 import { imageDimensions } from './conversation-content-transport';
 
 const MAX_RECORD = 32 * 1024 * 1024;
@@ -54,7 +55,15 @@ export class CodexOriginalHistoryImages {
   }
 
   read(threadId: string, contentId: string, offset: number) {
-    return this.exclusive(() => this.readOriginal(threadId, contentId, offset));
+    return this.exclusive(async () => {
+      const url = await this.readOriginal(threadId, contentId, offset);
+      const end = Math.min(url.length, offset + 64 * 1024);
+      return { data: Buffer.from(url.slice(offset, end)).toString('base64'), totalBytes: url.length, nextOffset: end < url.length ? end : null };
+    });
+  }
+
+  readImage(threadId: string, contentId: string) {
+    return this.exclusive(async () => conversationImageUrl(await this.readOriginal(threadId, contentId, 0)));
   }
 
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -98,8 +107,7 @@ export class CodexOriginalHistoryImages {
     while (this.images.size > 2 || [...this.images.values()].reduce((sum, image) => sum + image.url.length, 0) > MAX_IMAGE) {
       this.images.delete(this.images.keys().next().value!);
     }
-    const end = Math.min(url.length, offset + 64 * 1024);
-    return { data: Buffer.from(url.slice(offset, end)).toString('base64'), totalBytes: url.length, nextOffset: end < url.length ? end : null };
+    return url;
   }
 
   private async index(threadId: string): Promise<Index> {

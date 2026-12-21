@@ -88,6 +88,7 @@ export type ProviderDriver<Context = ProviderSessionContext, Event = unknown, Hi
   loadConversation?(agent: Context): Promise<ProviderSessionData | null>;
   loadOlderHistory?(agent: Context): Promise<ProviderHistoryLoadResult<HistoryFrame>>;
   loadTurnHistory?(agent: Context, turnId: string): Promise<void>;
+  readConversationImage?(agent: Context, input: import('./core/conversation-image').ConversationImageInput): Promise<string>;
   readConversationContent?(agent: Context, input: import('./contracts/conversation').ConversationContentInput): Promise<import('./contracts/conversation').ConversationContentChunk>;
   listConversations?(agent: Context, input?: ConversationListInput): Promise<ConversationSummary[]>;
   resumeConversation?(agent: Context, target: ConversationResumeTarget): Promise<ProviderConversationResumeResult>;

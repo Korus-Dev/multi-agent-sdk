@@ -137,6 +137,7 @@ export type CodexConversation = {
   select(): Promise<CodexConversationSnapshot>;
   readHistory(): Promise<CodexConversationHistory>;
   readPromptHistory(): Promise<CodexConversationPromptHistory>;
+  readImage(contentId: string): Promise<string>;
   /** Read current inline or original-history image/diff content in bounded chunks. Main-process only. */
   readContent(contentId: string, offset: number): Promise<{ data: string; totalBytes: number; nextOffset: number | null }>;
   loadOlderHistory(): Promise<CodexConversationHistoryPage>;

@@ -62,6 +62,7 @@ function conversationFixture(id: string) {
     continueAfterSafetyReview: vi.fn<NonNullable<CodexConversation['continueAfterSafetyReview']>>(async () => snapshot),
     fork: vi.fn<CodexConversation['fork']>(),
     forkTurn: vi.fn<CodexConversation['forkTurn']>(),
+    readImage: vi.fn<CodexConversation['readImage']>(),
     readContent: vi.fn<CodexConversation['readContent']>(),
     readHistory: vi.fn<CodexConversation['readHistory']>(),
     loadOlderHistory: vi.fn<CodexConversation['loadOlderHistory']>(),

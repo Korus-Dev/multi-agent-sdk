@@ -1090,12 +1090,22 @@ export class CodexHostAdapter<Context extends Agent = Agent> {
     );
   }
 
-  async readConversationContent(agent: Context, input: import('../../contracts/conversation').ConversationContentInput): Promise<import('../../contracts/conversation').ConversationContentChunk> {
+  readConversationImage(agent: Context, input: import('../../core/conversation-image').ConversationImageInput) {
+    return this.readBoundContent(agent, input.sessionId, handle => handle.readImage(input.contentId));
+  }
+
+  readConversationContent(agent: Context, input: import('../../contracts/conversation').ConversationContentInput) {
+    return this.readBoundContent(agent, input.sessionId, handle => handle.readContent(input.contentId, input.offset));
+  }
+
+  private async readBoundContent<T>(agent: Context, sessionId: string, read: (handle: CodexConversation) => Promise<T>) {
     const session = this.sessionsByAgentId.get(agent.id);
-    if (!session || agent.providerSession?.kind !== 'codex' || agent.providerSession.conversationId !== input.sessionId || session.handle.id !== input.sessionId) throw new Error('Conversation image is no longer available.');
-    const chunk = await session.handle.readContent(input.contentId, input.offset);
-    if (this.closed || this.sessionsByAgentId.get(agent.id) !== session || agent.providerSession?.kind !== 'codex' || agent.providerSession.conversationId !== input.sessionId) throw new Error('Conversation image is no longer available.');
-    return chunk;
+    const owns = () => !this.closed && this.sessionsByAgentId.get(agent.id) === session
+      && agent.providerSession?.kind === 'codex' && agent.providerSession.conversationId === sessionId;
+    if (!session || session.handle.id !== sessionId || !owns()) throw new Error('Conversation image is no longer available.');
+    const result = await read(session.handle);
+    if (!owns()) throw new Error('Conversation image is no longer available.');
+    return result;
   }
 
   private async bindAndLoad(

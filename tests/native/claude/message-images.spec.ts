@@ -106,6 +106,7 @@ describe.each([['a new conversation', false], ['an established one', true]])('a 
       expect(shown()).toMatchObject({ kind: 'image', name: 'screenshot.png', width: 1000, height: 700 });
       const contentId = /^conversation-image:screenshots:([a-f0-9]{64})$/.exec(shown().url ?? '')?.[1];
       expect(contentId).toBeDefined();
+      expect(await harness.readConversationImage(session, { contentId: contentId! })).toBe(url);
       expect(await readAll(offset => harness.readConversationContent(session, { contentId: contentId!, offset }))).toBe(url);
     } finally { await harness.close(); }
   });

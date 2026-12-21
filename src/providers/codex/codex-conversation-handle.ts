@@ -34,6 +34,7 @@ export type CodexConversationHandleOperations = {
   onEvent(listener: (event: CodexConversationEvent) => void): () => void;
   onStateChange(listener: (snapshot: CodexConversationSnapshot) => void): () => void;
   readHistory(): Promise<CodexConversationHistory>;
+  readImage?: CodexConversation['readImage'];
   readContent?: CodexConversation['readContent'];
   readPromptHistory(): Promise<CodexConversationPromptHistory>;
   loadOlderHistory?: () => Promise<CodexConversationHistoryPage>;
@@ -71,6 +72,7 @@ export function createCodexConversationHandle(
     load: (options) => snapshotAfter(() => operations.load(options)),
     select: () => snapshotAfter(operations.select),
     readHistory: operations.readHistory,
+    readImage: operations.readImage ?? (async () => { throw new Error('Content reads are unavailable.'); }),
     readContent: operations.readContent ?? (async () => { throw new Error('Content reads are unavailable.'); }),
     readPromptHistory: operations.readPromptHistory,
     loadTurnHistory: (turnId) => snapshotAfter(() => operations.loadTurnHistory?.(turnId) ?? Promise.reject(new Error('Turn history is unavailable.'))),

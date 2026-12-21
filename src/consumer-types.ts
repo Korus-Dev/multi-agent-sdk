@@ -176,6 +176,8 @@ export type Harness<P extends HarnessProvider = HarnessProvider> = {
   /** Archives (`archived`) or restores (`active`) a stored conversation by reference. No session is required. */
   setConversationStorage(ref: ConversationRef, state: import('./contracts/conversation').ConversationStorageState): Promise<void>;
   readConversationSummary(session: Session, ref: ConversationRef): Promise<ConversationSummary | null>;
+  /** Read one current image as a raster data URL, up to 24 MiB including the prefix. */
+  readConversationImage(session: Session, input: { contentId: string }): Promise<string>;
   readConversationContent(session: Session, input: Omit<import('./contracts/index').ConversationContentInput, 'sessionId'>): Promise<import('./contracts/index').ConversationContentChunk>;
   open(context: HarnessContext): Session;
   /** Detached native restoration data; the consumer owns serialization and storage. */

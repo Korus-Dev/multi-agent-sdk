@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Apps can load a local image preview in one call with `readConversationImage`. Chunked reads reuse the current Codex transcript projection across requests.
+
 ## 0.33.0 (2026-12-19)
 
 - Apps can choose MCP servers from structured prompt content on each turn and explicitly trust multiple app-owned servers.

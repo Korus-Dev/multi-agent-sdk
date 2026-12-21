@@ -417,6 +417,15 @@ export abstract class ProviderHarness<P extends HarnessProvider = HarnessProvide
     const handle = Object.freeze({}) as ConversationRef; this.refs.set(handle, nativeRef);
     return { ...rest, ref: handle };
   }
+  async readConversationImage(session: Session, { contentId }: { contentId: string }) {
+    const context = this.interactive(session).context;
+    const data = context.providerSession;
+    if (!data) throw new Error('Session has not been admitted.');
+    const sessionId = data.conversationId;
+    const url = await (this.native.readConversationImage?.(context, { sessionId, contentId }) ?? unavailable('Conversation images'));
+    if (this.interactive(session).context.providerSession?.conversationId !== sessionId) throw new Error('Conversation image is no longer available.');
+    return url;
+  }
   readConversationContent(session: Session, input: Parameters<Harness['readConversationContent']>[1]) {
     const context = this.interactive(session).context; const data = context.providerSession;
     if (!data) throw new Error('Session has not been admitted.');

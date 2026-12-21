@@ -262,6 +262,10 @@ export class CodexHostController<Context extends Agent = Agent> implements Provi
     };
   }
 
+  readConversationImage(agent: Context, input: import('../../core/conversation-image').ConversationImageInput) {
+    return this.sessionManager.readConversationImage(agent, input);
+  }
+
   readConversationContent(agent: Context, input: import('../../contracts/conversation').ConversationContentInput) {
     return this.sessionManager.readConversationContent(agent, input);
   }

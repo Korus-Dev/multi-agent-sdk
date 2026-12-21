@@ -1,5 +1,6 @@
 import type { ClaudeHistorySource, ClaudeHistoryState } from './history-source';
 import { createHash } from 'node:crypto';
+import { conversationImageUrl, type ConversationImageInput } from '../../core/conversation-image';
 import { imageDimensions } from '../codex/conversation-content-transport';
 import type { ClaudeConversationTurn, Message, MessagePart } from '../../contracts/index';
 import type { ConversationContentChunk, ConversationContentInput } from '../../contracts/conversation';
@@ -185,9 +186,18 @@ export class ClaudeHistoryWindow {
     }
   }
 
-  read(input: ConversationContentInput): ConversationContentChunk {
+  private bytes(input: ConversationImageInput): Buffer {
     const bytes = input.sessionId === this.sessionId ? this.content.get(input.contentId) : undefined;
     if (!bytes) throw new Error('Conversation content is no longer available. Reload the conversation.');
+    return bytes;
+  }
+
+  readImage(input: ConversationImageInput): string {
+    return conversationImageUrl(this.bytes(input));
+  }
+
+  read(input: ConversationContentInput): ConversationContentChunk {
+    const bytes = this.bytes(input);
     if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset >= bytes.length) throw new Error('Invalid conversation content offset.');
     const end = Math.min(input.offset + chunkBytes, bytes.length);
     return { data: bytes.subarray(input.offset, end).toString('base64'), nextOffset: end < bytes.length ? end : null, totalBytes: bytes.length };

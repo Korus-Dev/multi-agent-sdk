@@ -189,6 +189,7 @@ describe('Claude history paging', () => {
       const deferred = snapshot.messages[1]!.deferredContent!;
       expect(deferred.byteLength).toBeGreaterThan(8 * 1024 * 1024);
       const input = { sessionId: session.conversationId, contentId: deferred.contentId, offset: 0 };
+      await expect(driver.readConversationImage(agent, input)).rejects.toThrow('Invalid conversation image');
       const chunks: Buffer[] = [];
       while (true) {
         const chunk = await driver.readConversationContent(agent, input);

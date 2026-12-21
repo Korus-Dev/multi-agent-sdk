@@ -73,12 +73,14 @@ Use `createHarness('cursor', options)` for both Grok Build and legacy Cursor. `c
 | Runtime and account | `getRuntimeStatus`, `authenticate`, `getAccountRateLimits`, `getBankedResets`, `useBankedReset`, `getCapabilities`, `getProviderCapabilities` |
 | Catalogs | `listModels`, `listSkills`, `listPlugins` |
 | Prompting | `run`, `sendPrompt`, `steerPrompt`, `interrupt`, `continueInterruptedTurn`, `respondToRequest`, `setPermission`, `handlePromptCommand`, `preparePromptOptions` |
-| History | `listConversations`, `resumeConversation`, `loadConversation`, `loadOlderHistory`, `loadTurnHistory`, `readConversationMessages`, `readConversationSummary`, `readConversationContent`, `readConversationUsage`, `reconcileConversations` |
+| History | `listConversations`, `resumeConversation`, `loadConversation`, `loadOlderHistory`, `loadTurnHistory`, `readConversationMessages`, `readConversationSummary`, `readConversationImage`, `readConversationContent`, `readConversationUsage`, `reconcileConversations` |
 | Conversations and turns | `setConversationTitle`, `archiveConversation`, `deleteConversation`, `setConversationStorage`, `forkConversation`, `deleteTurn`, `editTurn`, `retryTurn` |
 | Goals and reviews | `setGoal`, `clearGoal`, `startReview` |
 | Scoped work and generation | `openScope`, `executeScopedPrompt`, `disposeScopedSession`, `generateText`, `generateImage` |
 | Realtime and remote control | `startRealtime`, `getRemoteControl`, `setRemoteControl`, `startDevicePairing`, `checkDevicePairing`, `listPairedDevices`, `revokePairedDevice` |
 | Events | `onEvent` returns an unsubscribe function |
+
+`readConversationImage(session, { contentId: string }): Promise<string>` returns a complete base64 data URL for a current image. The 24 MiB limit includes the prefix. Supported image MIME subtypes are AVIF, BMP, GIF, HEIC, HEIF, JPEG, JPG, PNG and WebP. The read rejects unavailable references, non-image content and images outside these limits. Both this method and `readConversationContent(session, { contentId, offset })` use the `conversationContent` capability. The latter returns up to 64 KiB of content bytes per call as base64, with `totalBytes` and `nextOffset` (null at the end).
 
 Every session operation takes a handle owned by that harness. Every optional operation has a capability flag; an operation a provider does not support rejects with `HarnessUnsupportedError`. `run` returns a `Run`: its `events` and a `result` that settles when the turn ends. `sendPrompt` returns `Admission`, independently of terminal turn status. `executeScopedPrompt` returns only the turn's final answer as text. Request responses carry an ID and an explicit decision, answers, or cancellation outcome.
 

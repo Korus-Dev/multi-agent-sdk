@@ -2,6 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, writeFile, rm, open, truncate, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createProviderHost } from '../../src/harnesses';
+import { harnessForHost } from '../../src/internal';
 import { createCodexConversationReplica } from '../../src/core/codex-engine';
 import { CodexAppServerClient } from '@korus-dev/codex-sdk';
 import { CodexHost, ConversationContentTransport } from '../../src/providers/codex';
@@ -18,6 +21,45 @@ const records = (id: string, images: string[]) => [
     { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: `call-${index}`, internal_chat_message_metadata_passthrough: { turn_id: 'turn-images' }, output: [{ type: 'input_image', image_url: url }] } },
   ]),
 ].map(record => JSON.stringify(record)).join('\n') + '\n';
+
+it('shares generated image reads across chunks and local previews only while the session owns them', async () => {
+  const url = image(4);
+  const restored = { ...thread('thread-existing', false), turns: [turn('turn-images', 'completed', [
+    { type: 'imageGeneration', generationId: null, failure: null, id: 'generated', status: 'completed', revisedPrompt: null, result: url.split(',')[1]! },
+  ])] };
+  const transport = new MockCodexAppServer({
+    'thread/revert': () => ({ thread: thread(restored.id, false), turnsBackwardsCursor: null, itemsBackwardsCursor: null }),
+    'thread/resume': params => resumeResponse(params.threadId === restored.id ? restored : thread(params.threadId, false)),
+    'thread/turns/list': params => ({ data: params.threadId === restored.id ? restored.turns : [], nextCursor: null, backwardsCursor: null }),
+  });
+  const harness = harnessForHost('codex', createProviderHost('codex', {
+    client: { name: 'image-test' }, codex: { host: { client: new CodexAppServerClient(transport) } },
+  }));
+  const restore = (id: string) => harness.restoreSession({ id, folder: restored.cwd },
+    { provider: 'codex', data: { kind: 'codex', conversationId: id }, role: 'main' });
+  try {
+    const session = restore(restored.id), other = restore('other');
+    await harness.loadConversation(session);
+    await harness.loadConversation(other);
+    const part = harness.readSession(session).messages.flatMap(m => m.parts).find(p => p.type === 'media');
+    if (part?.type !== 'media') throw new Error('Expected generated media');
+    expect(part.media.url).toMatch(/^conversation-image:thread-existing:/);
+    const contentId = part.media.url.split(':')[2]!;
+    const first = await harness.readConversationContent(session, { contentId, offset: 0 });
+    const hashing = vi.spyOn(Object.getPrototypeOf(createHash('sha256')), 'update');
+    const last = await harness.readConversationContent(session, { contentId, offset: first.nextOffset! });
+    expect(hashing.mock.calls.length).toBe(0);
+    hashing.mockRestore();
+    expect(Buffer.concat([first, last].map(chunk => Buffer.from(chunk.data, 'base64'))).toString()).toBe(url);
+    expect(await harness.readConversationImage(session, { contentId })).toBe(url);
+    await expect(harness.readConversationImage(other, { contentId })).rejects.toThrow();
+    await harness.deleteTurn(session, 'turn-images');
+    await expect(harness.readConversationImage(session, { contentId })).rejects.toThrow();
+    await expect(harness.readConversationContent(session, { contentId, offset: 0 })).rejects.toThrow();
+    await harness.release(session);
+    await expect(harness.readConversationImage(session, { contentId })).rejects.toThrow();
+  } finally { await harness.close(); }
+});
 
 it('reads operation-owned originals after temporary files change or disappear, without changing legacy reads', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'codex-original-images-')); directories.push(directory);
@@ -60,6 +102,7 @@ it('reads operation-owned originals after temporary files change or disappear, w
     await handle.readContent(ids[0]!, 0); await handle.readContent(ids[1]!, 0);
     const beforeInterleave = reads.mock.calls.length;
     await Promise.all(ids.map(id => handle.readContent(id, 64 * 1024)));
+    expect(await Promise.all(ids.map(id => handle.readImage(id)))).toEqual(originals);
     expect(reads.mock.calls.length).toBe(beforeInterleave);
     const read = async (index: number) => {
       const id = media[index]!.media.url.split(':')[2]!; let offset = 0, text = '';
@@ -82,11 +125,14 @@ it('reads operation-owned originals after temporary files change or disappear, w
     await expect(handle.readContent(media[0]!.media.url.split(':')[2]!, Number.MAX_SAFE_INTEGER)).rejects.toThrow();
     await expect(host.conversation('foreign').readContent(media[0]!.media.url.split(':')[2]!, 0)).rejects.toThrow();
     const pending = handle.readContent(media[0]!.media.url.split(':')[2]!, 0);
+    const preview = handle.readImage(ids[0]!);
     host.forgetConversation('thread-existing');
+    await expect(preview).rejects.toThrow();
     await expect(pending).rejects.toThrow();
     await handle.load();
     await writeFile(rollout, records('wrong-thread', originals));
     await expect(read(0)).rejects.toThrow();
+    await expect(handle.readImage(ids[0]!)).rejects.toThrow();
     expect(reads.mock.calls.every(args => typeof args[2] === 'number' && args[2] <= 64 * 1024)).toBe(true);
     // Existing inline content and synchronous readers retain the old chunk shape.
     const inline = { media: { url: originals[0]! } }, legacy = new ConversationContentTransport('thread-existing');

@@ -48,6 +48,22 @@ describe('conversation image transport', () => {
     const text = { text: diff, diff, path: '/repo/user-text' };
     expect(transport.project(text)).toBe(text);
   });
+  it('limits local previews to current raster image references within the full URL budget', () => {
+    const transport = new ConversationContentTransport('thread');
+    const url = 'data:image/png;base64,QQ==';
+    const source = { url };
+    const id = transport.project(source).url.split(':')[2]!;
+    expect(transport.readImage(source, id)).toBe(url);
+    expect(() => transport.readImage({ path: 'image.txt', kind: { type: 'add' }, diff: url }, id)).toThrow();
+    for (const invalid of ['data:image/svg+xml;base64,QQ==', 'data:image/png;base64,' + 'A'.repeat(24 * 1024 * 1024)]) {
+      const snapshot = { url: invalid };
+      const ref = transport.project(snapshot).url.split(':')[2]!;
+      expect(ref).toBeDefined();
+      expect(() => transport.readImage(snapshot, ref)).toThrow();
+      expect(transport.read(snapshot, ref, 0).totalBytes).toBe(invalid.length);
+    }
+  });
+
   it('preserves unreadable images and carries portrait dimensions on attachments', () => {
     const transport = new ConversationContentTransport('thread');
     const portrait = Buffer.from('89504e470d0a1a0a0000000d49484452000002d000000500', 'hex');
