@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.35.0 (2026-12-24)
 
 - Apps can distinguish missing stored conversations from empty history and temporary read failures. Claude Code reports confirmed missing transcripts through `ConversationNotFoundError` on load.
 - Apps can remove a Claude Code conversation after its transcript has disappeared. Permission errors still reach the app.
