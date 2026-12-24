@@ -80,6 +80,10 @@ Use `createHarness('cursor', options)` for both Grok Build and legacy Cursor. `c
 | Realtime and remote control | `startRealtime`, `getRemoteControl`, `setRemoteControl`, `startDevicePairing`, `checkDevicePairing`, `listPairedDevices`, `revokePairedDevice` |
 | Events | `onEvent` returns an unsubscribe function |
 
+`loadConversation(session): Promise<boolean>` rejects with `ConversationNotFoundError` (code `CONVERSATION_NOT_FOUND`) when the provider confirms that stored history is missing. Import the class from the package root or match the code across process boundaries. A `false` result alone does not establish absence.
+
+`deleteConversation(session): Promise<void>` requires `conversationDelete`. Claude Code accepts a repeat deletion when the transcript is already absent. Permission failures and other deletion errors reject the promise.
+
 `readConversationImage(session, { contentId: string }): Promise<string>` returns a complete base64 data URL for a current image. The 24 MiB limit includes the prefix. Supported image MIME subtypes are AVIF, BMP, GIF, HEIC, HEIF, JPEG, JPG, PNG and WebP. The read rejects unavailable references, non-image content and images outside these limits. Both this method and `readConversationContent(session, { contentId, offset })` use the `conversationContent` capability. The latter returns up to 64 KiB of content bytes per call as base64, with `totalBytes` and `nextOffset` (null at the end).
 
 Every session operation takes a handle owned by that harness. Every optional operation has a capability flag; an operation a provider does not support rejects with `HarnessUnsupportedError`. `run` returns a `Run`: its `events` and a `result` that settles when the turn ends. `sendPrompt` returns `Admission`, independently of terminal turn status. `executeScopedPrompt` returns only the turn's final answer as text. Request responses carry an ID and an explicit decision, answers, or cancellation outcome.

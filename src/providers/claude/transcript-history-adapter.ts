@@ -1,7 +1,7 @@
 import type { Dirent } from 'node:fs';
 import { claudeRecentWindows, readClaudeTranscriptWindow, widenClaudeTranscriptSlice, type ClaudeTranscriptSlice } from './recent-history';
 import { createClaudeHistorySource, type ClaudeHistorySource } from './history-source';
-import { access, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { access, lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Agent, ProviderSessionData, ClaudeConversationTurn, ConversationSummary, Message, MessagePart, ToolPart, ThreadGoal } from '../../contracts/index';
@@ -14,6 +14,7 @@ import { claudeSubagentHistoryEvents } from './claude-subagents';
 import { ClaudeTaskPlan } from './claude-task-plan';
 
 export type ClaudeTranscriptHistory = {
+  transcriptMissing?: true;
   providerSession: ProviderSessionData;
   messages: Message[];
   source?: ClaudeHistorySource;
@@ -67,6 +68,7 @@ export async function loadClaudeTranscriptHistory(
   const transcriptPath = await findClaudeTranscriptPath(projectsRoot, agent.providerSession.transcriptFolder ?? claudeWorkingDirectory(agent), sessionId);
   if (!transcriptPath) {
     return {
+      transcriptMissing: true,
       providerSession: agent.providerSession,
       messages: [],
     };
@@ -508,18 +510,30 @@ function compactTitle(value: string): string {
   return compacted.length > 96 ? `${compacted.slice(0, 93)}...` : compacted;
 }
 
+export async function claudeTranscriptIsMissing(folder: string, sessionId: string): Promise<boolean> {
+  if (!isSafeSessionId(sessionId)) return false;
+  return await findClaudeTranscriptPath(path.join(claudeConfigDirectory(), 'projects'), folder, sessionId) === null;
+}
+
+// Only ENOENT establishes absence. A failed read must stay retryable.
+async function transcriptExists(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function findClaudeTranscriptPath(projectsRoot: string, folder: string, sessionId: string): Promise<string | null> {
   const folders = await claudeWorkspacePaths(folder);
   for (const cwd of folders) {
     const directPath = path.join(projectsRoot, claudeProjectDirectoryName(cwd), `${sessionId}.jsonl`);
-    if (await fileExists(directPath)) return directPath;
+    if (await transcriptExists(directPath)) return directPath;
   }
 
-  for (const cwd of folders) {
-    const indexedPath = await findIndexedTranscriptPath(projectsRoot, cwd, sessionId);
-    if (indexedPath && await fileExists(indexedPath)) return indexedPath;
-  }
-  return null;
+  return findIndexedTranscriptPath(projectsRoot, folders, sessionId);
 }
 
 async function claudeWorkspacePaths(folder: string): Promise<string[]> {
@@ -528,31 +542,37 @@ async function claudeWorkspacePaths(folder: string): Promise<string[]> {
     // Claude canonicalizes cwd (for example /tmp becomes /private/tmp on macOS).
     const canonical = await realpath(expanded);
     return canonical === expanded ? [expanded] : [expanded, canonical];
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     // History remains readable even after the original workspace is removed.
     return [expanded];
   }
 }
 
-async function findIndexedTranscriptPath(projectsRoot: string, folder: string, sessionId: string): Promise<string | null> {
-  let entries: string[];
+async function findIndexedTranscriptPath(projectsRoot: string, folders: string[], sessionId: string): Promise<string | null> {
+  let entries: Dirent[];
   try {
-    entries = await readdir(projectsRoot);
-  } catch {
-    return null;
+    entries = await readdir(projectsRoot, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
 
+  let lookupError: unknown;
   for (const entry of entries) {
-    const indexPath = path.join(projectsRoot, entry, 'sessions-index.json');
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const indexPath = path.join(projectsRoot, entry.name, 'sessions-index.json');
     let rawIndex: string;
     try {
       rawIndex = await readFile(indexPath, 'utf8');
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') lookupError ??= error;
       continue;
     }
 
     const parsed = safeJson(rawIndex);
     if (!isRecord(parsed) || !Array.isArray(parsed.entries)) {
+      lookupError ??= new Error('Claude session index is unreadable. Retry loading the conversation.');
       continue;
     }
 
@@ -560,19 +580,17 @@ async function findIndexedTranscriptPath(projectsRoot: string, folder: string, s
       if (
         !isRecord(sessionEntry) ||
         sessionEntry.sessionId !== sessionId ||
-        sessionEntry.projectPath !== folder ||
+        typeof sessionEntry.projectPath !== 'string' || !folders.includes(sessionEntry.projectPath) ||
         typeof sessionEntry.fullPath !== 'string'
       ) {
         continue;
       }
 
       const resolved = path.resolve(sessionEntry.fullPath);
-      if (isPathInside(path.resolve(projectsRoot), resolved)) {
-        return resolved;
-      }
+      if (isPathInside(path.resolve(projectsRoot), resolved) && await transcriptExists(resolved)) return resolved;
     }
   }
-
+  if (lookupError) throw lookupError;
   return null;
 }
 

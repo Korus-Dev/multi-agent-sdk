@@ -1,3 +1,4 @@
+import { ConversationNotFoundError } from '../../errors';
 import { claudeHarnessCapabilities } from '../../capabilities';
 import { validateMcpPolicy } from '../../mcp-policy';
 import type { ProviderHistoryLoadResult, HarnessPromptScope } from '../../driver';
@@ -630,9 +631,8 @@ export class ClaudeHost<Context extends Agent = Agent> implements ProviderDriver
       return agent.providerSession ?? null;
     }
     if (this.conversationRevisionsByAgentId.get(agent.id) !== startingRevision && current) return null;
-    if (!history) {
-      return null;
-    }
+    if (!history || claudeSessionId(agent) !== sessionId) return null;
+    if (history.transcriptMissing) throw new ConversationNotFoundError();
 
     this.resetConversationReplica(
       agent,

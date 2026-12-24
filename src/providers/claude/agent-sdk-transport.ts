@@ -35,6 +35,7 @@ import {
 } from './transport';
 import { claudeMessageSessionId, type ClaudeSdkMessage } from './protocol';
 import { claudeConfigDirectoryOverride } from './config-directory';
+import { claudeTranscriptIsMissing } from './transcript-history-adapter';
 
 export type ClaudeAgentSdkTransportOptions = {
   command?: string;
@@ -286,7 +287,14 @@ export class ClaudeAgentSdkTransport implements ClaudeTurnTransport {
 
   async deleteSession(sessionId: string, cwd: string): Promise<void> {
     await this.closeSession(sessionId);
-    await this.deleteStoredSession(sessionId, { dir: cwd });
+    try {
+      await this.deleteStoredSession(sessionId, { dir: cwd });
+    } catch (error) {
+      // The SDK uses the same untyped error for absent sessions and unreadable project directories.
+      if (!(error instanceof Error) || 'code' in error || error.cause !== undefined
+        || error.message !== `Session ${sessionId} not found in project directory for ${cwd}`) throw error;
+      if (!await claudeTranscriptIsMissing(cwd, sessionId)) throw error;
+    }
   }
 
   async forkSession(sessionId: string, cwd: string, upToMessageId?: string, transcriptFolder?: string): Promise<string> {

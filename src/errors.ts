@@ -6,3 +6,12 @@ export class HarnessUnsupportedError extends Error {
     this.name = 'HarnessUnsupportedError';
   }
 }
+
+/** The provider confirmed that the stored conversation is absent. */
+export class ConversationNotFoundError extends Error {
+  readonly code = 'CONVERSATION_NOT_FOUND' as const;
+  constructor() {
+    super('Conversation no longer available.');
+    this.name = 'ConversationNotFoundError';
+  }
+}

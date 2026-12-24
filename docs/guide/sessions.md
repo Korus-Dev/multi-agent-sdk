@@ -31,11 +31,18 @@ const refData = ref ? harness.getRefData(ref) : null;
 // Save these objects using your application's storage policy.
 ```
 
-In a fresh harness for the same provider and home:
+In a fresh harness for the same provider and home, handle confirmed absence separately so the user can still retry temporary failures. The [restore example](https://github.com/Korus-Dev/multi-agent-sdk/blob/main/examples/restore.ts) reads the saved session from a JSON file.
 
 ```ts
+import { ConversationNotFoundError } from '@korus-dev/multi-agent-sdk';
+
 const restored = nextHarness.restoreSession({ id: 'main', folder: projectFolder }, sessionData);
-await nextHarness.loadConversation(restored);
+try {
+  await nextHarness.loadConversation(restored);
+} catch (error) {
+  if (!(error instanceof ConversationNotFoundError)) throw error;
+  console.log('Chat no longer available');
+}
 ```
 
 `restoreSession` and `syncSession` copy the conversation identity. Editing the saved object later leaves the open session on its original conversation. When your app changes the stored binding, pass the new data explicitly.
@@ -99,6 +106,8 @@ harness.updateDefaults(session, { model: 'my-model', reasoningEffort: 'high' });
 ```
 
 `release` detaches the binding. `archiveConversation` and `deleteConversation` are explicit native mutations and require the corresponding capabilities. `close` releases the provider runtime. Scoped sessions have their own continuation, cancellation, and disposal rules; see [tools and permissions](tools.md).
+
+To remove a stored conversation, check `harness.getCapabilities(session).conversationDelete` and await `harness.deleteConversation(session)` before removing the app’s record. You can delete directly from a restored handle. An empty history alone cannot tell you whether the transcript exists.
 
 ## Load image previews
 

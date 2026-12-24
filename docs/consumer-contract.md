@@ -48,6 +48,8 @@ Antigravity reports invocation status separately from worker status. The harness
 
 Codex `listConversations` starts the runtime as needed and lists normal non-archived conversations by default, including conversations other than the currently bound thread. `archived: true` explicitly requests archived conversations. `cwd` supplies an explicit workspace filter; the session's working folder does not implicitly filter the Codex catalog. `searchTerm` and `limit` apply to that selection.
 
+A restored Claude Code session with a missing transcript rejects `loadConversation` with `CONVERSATION_NOT_FOUND`. A valid empty transcript loads successfully. A fresh chat without a stored conversation returns `false`. A live session can still supply its in-memory snapshot. On a fresh restore, `readConversationMessages` can return `[]` for both missing and empty history. Use the load error for availability and the outcome of `deleteConversation` for cleanup.
+
 `readConversationMessages` reads complete Codex history, including archived chats, without resuming, selecting, unarchiving or archiving a conversation. Resuming explicitly archived chats makes them active, but never archives the previously bound chat. The consumer controls archive policy. Native compatibility callers can explicitly request the last-message subagent view; the neutral history API uses the full read-only path.
 
 

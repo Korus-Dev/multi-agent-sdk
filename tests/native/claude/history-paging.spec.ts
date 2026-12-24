@@ -80,7 +80,10 @@ describe('Claude history paging', () => {
       if (scenario === 'retry' || scenario === 'rewrite') await rename(file, `${file}.original`);
       if (scenario === 'rewrite') await writeFile(file, content);
       if (scenario === 'release' || scenario === 'continue-release') await driver.releaseConversation(agent.id);
-      if (scenario === 'selection') await driver.loadConversation({ ...agent, providerSession: { ...session, conversationId: 'next' } });
+      if (scenario === 'selection') {
+        await writeFile(path.join(home, '-synthetic', 'next.jsonl'), '');
+        await driver.loadConversation({ ...agent, providerSession: { ...session, conversationId: 'next' } });
+      }
       const count = frames.length;
       unblock();
       const outcome = (await settled)[0];

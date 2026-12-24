@@ -210,6 +210,7 @@ export type Harness<P extends HarnessProvider = HarnessProvider> = {
    * Providers keep enforcing their own identity and workspace checks against the re-stated values.
    */
   syncSession(session: Session, state: { data?: import('./contracts/index').ProviderSessionData | null; folder?: string | null; name?: string | null; /** Replaces the session's defaults; nothing from earlier defaults is kept. */ defaults?: HarnessDefaults }): void;
+  /** Rejects with ConversationNotFoundError when the provider confirms missing stored history. */
   loadConversation(session: Session): Promise<boolean>;
   loadTurnHistory(session: Session, turnId: string): Promise<void>;
   loadOlderHistory(session: Session): Promise<{ hasOlder: boolean }>;

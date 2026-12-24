@@ -1,5 +1,5 @@
 export { createHarness } from './create-harness';
-export { HarnessUnsupportedError } from './errors';
+export { ConversationNotFoundError, HarnessUnsupportedError } from './errors';
 export type { ConversationActivity, HarnessError } from './conversation-activity';
 export { applySessionPatch, SessionPatchGapError, SessionPatchInvalidError, type SessionPatch, type SessionPatchOp, type SessionSnapshot } from './session-patch';
 export { TypedEventBus, type EventListener } from './core/typed-event-bus';

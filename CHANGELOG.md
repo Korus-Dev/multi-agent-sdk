@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Apps can distinguish missing stored conversations from empty history and temporary read failures. Claude Code reports confirmed missing transcripts through `ConversationNotFoundError` on load.
+- Apps can remove a Claude Code conversation after its transcript has disappeared. Permission errors still reach the app.
+
 ## 0.34.0 (2026-12-21)
 
 - Apps can load a local image preview in one call with `readConversationImage`. Chunked reads reuse the current Codex transcript projection across requests.
